@@ -479,13 +479,8 @@ pub extern "C" fn Java_quad_1native_QuadNative_setInputText(_env: EnvUnowned, _c
     INPUT_TEXT.lock().unwrap().1 = Some(text.to_string());
 }
 
-/// Input pre-processing hook called by the Android host shell's surface for every
-/// touch event, before the event reaches the renderer.
-///
-/// The real implementation lives in the closed-source module. A self-built
-/// `libphira.so` still has to export the symbol, because the released APK's dex
-/// declares it `native` and the first touch would otherwise abort with
-/// `UnsatisfiedLinkError`; this no-op stand-in keeps raw touch input working.
+/// No-op stand-in for the closed-source input hook; the released APK's dex declares it
+/// `native`, so the symbol must exist or the first touch aborts with `UnsatisfiedLinkError`.
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "C" fn Java_quad_1native_QuadNative_preprocessInput(

@@ -98,18 +98,20 @@ extern "C" {
 
 #[cfg(target_os = "android")]
 fn set_rotation_locked(locked: bool) {
+    use std::sync::atomic::{AtomicI32, AtomicU8, Ordering::Relaxed};
+
     // android.content.pm.ActivityInfo
+    const SCREEN_ORIENTATION_UNSPECIFIED: jni::sys::jint = -1;
     const SCREEN_ORIENTATION_LOCKED: jni::sys::jint = 14;
 
-    // Last state handed to the platform: 0 = never applied, 1 = free, 2 = locked.
-    static APPLIED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-    // The orientation the host shell itself requested (its manifest value), captured before the
-    // first lock. Releasing the lock has to restore exactly that: `SCREEN_ORIENTATION_UNSPECIFIED`
-    // would hand the decision back to the system and let the game rotate into portrait while paused.
-    static SHELL_ORIENTATION: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN);
+    // 0 = never applied, 1 = free, 2 = locked.
+    static APPLIED: AtomicU8 = AtomicU8::new(0);
+    // The shell's own requested orientation, saved before locking so unlocking can restore it.
+    static SHELL_ORIENTATION: AtomicI32 = AtomicI32::new(i32::MIN);
 
     let state = if locked { 2 } else { 1 };
-    if APPLIED.swap(state, std::sync::atomic::Ordering::Relaxed) == state {
+    let prev = APPLIED.load(Relaxed);
+    if prev == state {
         return;
     }
 
@@ -119,33 +121,36 @@ fn set_rotation_locked(locked: bool) {
         let class = (**env).GetObjectClass.unwrap()(env, ctx as _);
         let set_method = (**env).GetMethodID.unwrap()(env, class, c"setRequestedOrientation".as_ptr() as _, c"(I)V".as_ptr() as _);
         if set_method.is_null() {
-            warn!("cannot lock the rotation: Activity.setRequestedOrientation not found");
+            warn!("cannot set the rotation: Activity.setRequestedOrientation not found");
         } else {
-            let mut orientation = SCREEN_ORIENTATION_LOCKED;
-            let mut apply = true;
-            if locked {
+            let target = if locked {
+                // Re-read the shell value on every lock; never store our own lock value, which
+                // means "keep the current orientation" and must not leak into the free state.
                 let get_method = (**env).GetMethodID.unwrap()(env, class, c"getRequestedOrientation".as_ptr() as _, c"()I".as_ptr() as _);
                 if !get_method.is_null() {
                     let current = (**env).CallIntMethod.unwrap()(env, ctx as _, get_method);
-                    let _ = SHELL_ORIENTATION.compare_exchange(
-                        i32::MIN,
-                        current,
-                        std::sync::atomic::Ordering::Relaxed,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    if current != SCREEN_ORIENTATION_LOCKED {
+                        SHELL_ORIENTATION.store(current, Relaxed);
+                    }
                 }
+                Some(SCREEN_ORIENTATION_LOCKED)
             } else {
-                let shell = SHELL_ORIENTATION.load(std::sync::atomic::Ordering::Relaxed);
-                if shell == i32::MIN {
-                    // Never locked anything in this session, so there is nothing to restore.
-                    apply = false;
+                let shell = SHELL_ORIENTATION.load(Relaxed);
+                if shell != i32::MIN {
+                    Some(shell)
+                } else if prev == 2 {
+                    // Locked without knowing the shell value: release to the system rather than
+                    // leaving the rotation pinned for the rest of the process.
+                    warn!("shell orientation unknown, releasing the rotation to the system");
+                    Some(SCREEN_ORIENTATION_UNSPECIFIED)
                 } else {
-                    orientation = shell;
+                    None
                 }
-            }
-            if apply {
+            };
+            if let Some(orientation) = target {
                 (**env).CallVoidMethod.unwrap()(env, ctx as _, set_method, orientation);
             }
+            APPLIED.store(state, Relaxed);
         }
         (**env).DeleteLocalRef.unwrap()(env, class as _);
     }
@@ -173,16 +178,11 @@ fn set_rotation_locked(locked: bool) {
     ));
 }
 
-// TODO: Impelement on iOS
+// TODO: implement on iOS
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 fn set_rotation_locked(_locked: bool) {}
 
-/// Entering, leaving and pausing the actual play.
-///
-/// The chart being on screen has two platform-level consequences that must switch together:
-/// the device rotation is pinned so a stray rotation cannot resize the surface mid-chart, and
-/// OHOS swallows the system gestures so the player cannot swipe out of a chart by accident.
-/// Everything that starts or stops play calls this, so the two can never drift apart.
+/// Pins the rotation — and, on OHOS, the system gestures — while a chart is on screen.
 fn set_chart_running(running: bool) {
     set_rotation_locked(running);
     #[cfg(target_env = "ohos")]
@@ -940,8 +940,7 @@ impl Scene for GameScene {
             self.music.pause()?;
             tm.pause();
         }
-        // `update` is not called while the app itself is paused, so release the lock here
-        // instead of waiting for the next frame.
+        // `update` is not called while the app is paused, so release the lock here.
         set_chart_running(false);
         Ok(())
     }
@@ -950,9 +949,7 @@ impl Scene for GameScene {
         if !matches!(self.state, State::Playing) {
             tm.resume();
         }
-        // Coming back from the background: a mid-play game stays paused on purpose (the pause
-        // menu is the anti-cheat), so the lock has to follow the state we return in rather than
-        // the fact that we were resumed.
+        // A backgrounded game stays paused on purpose, so follow the game state, not the resume event.
         set_chart_running(!tm.paused() && !matches!(self.state, State::Ending));
         Ok(())
     }
@@ -1383,7 +1380,6 @@ impl Scene for GameScene {
 
 impl Drop for GameScene {
     fn drop(&mut self) {
-        // Leaving the scene mid-play must not leave the device rotation locked.
         set_chart_running(false);
     }
 }
