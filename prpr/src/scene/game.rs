@@ -151,8 +151,30 @@ fn set_rotation_locked(locked: bool) {
     }
 }
 
+#[cfg(target_env = "ohos")]
+fn set_rotation_locked(locked: bool) {
+    // Last state handed to the platform: 0 = never applied, 1 = free, 2 = locked.
+    static APPLIED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+    let state = if locked { 2 } else { 1 };
+    if APPLIED.swap(state, std::sync::atomic::Ordering::Relaxed) == state {
+        return;
+    }
+
+    // HarmonyOS exposes no NDK API to set the window orientation; only the ArkTS
+    // host shell can (window.setPreferredOrientation). Mirror `set_interceptor_state`
+    // and ask the shell over the same callback channel. The shell maps:
+    //   locked  -> Orientation.LANDSCAPE_LOCKED  (freeze the current landscape)
+    //   unlocked -> restore the manifest value (AUTO_ROTATION_LANDSCAPE) so the
+    //               surface can rotate again between charts.
+    miniquad::native::call_request_callback(format!(
+        r#"{{"action":"rotation_lock","state":{}}}"#,
+        locked
+    ));
+}
+
 // TODO: Impelement on iOS
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 fn set_rotation_locked(_locked: bool) {}
 
 /// Entering, leaving and pausing the actual play.
