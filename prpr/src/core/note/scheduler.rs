@@ -10,6 +10,7 @@ use std::{
 pub(crate) struct NoteWorkers {
     #[cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))]
     backend: Option<(miniquad::graphics::vulkan::IdleRecordingWorkers, miniquad::graphics::vulkan::CpuSubmission)>,
+    #[cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))]
     limit: usize,
 }
 

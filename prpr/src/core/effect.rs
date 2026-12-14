@@ -128,9 +128,13 @@ impl Effect {
             time_range,
             t: f64::NEG_INFINITY,
             defaults,
-            material: load_material(miniquad::ShaderSource::Glsl { vertex: VERTEX_SHADER, fragment: shader },
+            material: load_material(
+                miniquad::ShaderSource::Glsl {
+                    vertex: VERTEX_SHADER,
+                    fragment: shader,
+                },
                 MaterialParams {
-                    uniforms: new_uniforms.into_iter().map(|(n,t)| miniquad::UniformDesc::new(&n,t)).collect(),
+                    uniforms: new_uniforms.into_iter().map(|(n, t)| miniquad::UniformDesc::new(&n, t)).collect(),
                     textures: vec!["screenTexture".to_owned()],
                     ..Default::default()
                 },
@@ -181,7 +185,6 @@ impl Effect {
         gl_use_default_material();
     }
 }
-
 
 const VERTEX_SHADER: &str = r#"#version 100
 attribute vec3 position;

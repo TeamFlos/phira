@@ -13,23 +13,39 @@ fn alpha_blend_material_params(uniforms: Vec<(String, UniformType)>) -> Material
             )),
             ..Default::default()
         },
-        uniforms: uniforms.into_iter().map(|(n,t)| miniquad::UniformDesc::new(&n,t)).collect(),
+        uniforms: uniforms.into_iter().map(|(n, t)| miniquad::UniformDesc::new(&n, t)).collect(),
         textures: Vec::new(),
     }
 }
 
-static SHADOW_MATERIAL: Lazy<Material> =
-    Lazy::new(|| load_material(miniquad::ShaderSource::Glsl { vertex: shader::VERTEX, fragment: shader::SHADOW_FRAGMENT }, alpha_blend_material_params(ShadowConfig::uniforms())).unwrap());
+static SHADOW_MATERIAL: Lazy<Material> = Lazy::new(|| {
+    load_material(
+        miniquad::ShaderSource::Glsl {
+            vertex: shader::VERTEX,
+            fragment: shader::SHADOW_FRAGMENT,
+        },
+        alpha_blend_material_params(ShadowConfig::uniforms()),
+    )
+    .unwrap()
+});
 
 static RR_MATERIAL: Lazy<Material> = Lazy::new(|| {
-    load_material(miniquad::ShaderSource::Glsl { vertex: shader::VERTEX, fragment: shader::RR_FRAGMENT },
+    load_material(
+        miniquad::ShaderSource::Glsl {
+            vertex: shader::VERTEX,
+            fragment: shader::RR_FRAGMENT,
+        },
         alpha_blend_material_params(vec![("rect".to_owned(), UniformType::Float4), ("radius".to_owned(), UniformType::Float1)]),
     )
     .unwrap()
 });
 
 static SECTOR_MATERIAL: Lazy<Material> = Lazy::new(|| {
-    load_material(miniquad::ShaderSource::Glsl { vertex: shader::VERTEX, fragment: shader::SECTOR_FRAGMENT },
+    load_material(
+        miniquad::ShaderSource::Glsl {
+            vertex: shader::VERTEX,
+            fragment: shader::SECTOR_FRAGMENT,
+        },
         alpha_blend_material_params(vec![
             ("center".to_owned(), UniformType::Float2),
             ("angle".to_owned(), UniformType::Float2),
@@ -81,8 +97,8 @@ pub fn rounded_rect_shadow(ui: &mut Ui, r: Rect, config: &ShadowConfig) {
         base: config.base * ui.alpha,
         ..*config
     }
-    .apply(&mat);
-    gl_use_material(&mat);
+    .apply(mat);
+    gl_use_material(mat);
     let r3 = config.elevation * 3.0;
     draw_rectangle(gr.x - r3, gr.y - r3, gr.w + r3 * 2., gr.h + r3 * 2., WHITE);
     gl_use_default_material();
@@ -93,7 +109,7 @@ pub fn clip_rounded_rect<R>(ui: &mut Ui, r: Rect, radius: f32, f: impl FnOnce(&m
     let gr = ui.rect_to_global(r);
     mat.set_uniform("rect", vec4(gr.x, gr.y, gr.right(), gr.bottom()));
     mat.set_uniform("radius", radius);
-    gl_use_material(&mat);
+    gl_use_material(mat);
     let res = f(ui);
     gl_use_default_material();
     res
@@ -105,7 +121,7 @@ pub fn clip_sector<R>(ui: &mut Ui, ct: Vec2, start: f32, end: f32, f: impl FnOnc
     mat.set_uniform("angle", vec2(start, end));
     let t = -end.sin();
     mat.set_uniform("blur", vec2((ct.y - ui.top) / t, (ct.y + ui.top) / t));
-    gl_use_material(&mat);
+    gl_use_material(mat);
     let res = f(ui);
     gl_use_default_material();
     res

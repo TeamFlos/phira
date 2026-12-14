@@ -1,4 +1,3 @@
-use prpr::ext::set_camera;
 use super::{import_chart, L10N_LOCAL};
 use crate::{
     charts_view::NEED_UPDATE,
@@ -14,6 +13,7 @@ use crate::{
 use anyhow::{anyhow, Context, Result};
 use macroquad::prelude::*;
 use once_cell::sync::Lazy;
+use prpr::ext::set_camera;
 use prpr::{
     core::ResPackInfo,
     ext::{unzip_into, RectExt, SafeTexture, ScaleType},
@@ -761,7 +761,7 @@ impl Scene for MainScene {
         set_camera(&ui.camera());
 
         STRIPE_MATERIAL.set_uniform("time", ((tm.real_time() * 0.025) % (std::f64::consts::PI * 2.)) as f32);
-        gl_use_material(&*STRIPE_MATERIAL);
+        gl_use_material(&STRIPE_MATERIAL);
         ui.fill_rect(ui.screen_rect(), ((*self.background).clone(), ui.screen_rect()));
         gl_use_default_material();
 
@@ -860,7 +860,11 @@ impl Scene for MainScene {
 }
 
 static STRIPE_MATERIAL: Lazy<Material> = Lazy::new(|| {
-    load_material(miniquad::ShaderSource::Glsl { vertex: shader::VERTEX, fragment: shader::FRAGMENT },
+    load_material(
+        miniquad::ShaderSource::Glsl {
+            vertex: shader::VERTEX,
+            fragment: shader::FRAGMENT,
+        },
         MaterialParams {
             uniforms: vec![miniquad::UniformDesc::new("time", UniformType::Float1)],
             ..Default::default()

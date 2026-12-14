@@ -92,10 +92,7 @@ impl<T: Tweenable> Anim<T> {
             return;
         }
         let mut steps = 0;
-        while self.cursor + 1 < self.keyframes.len()
-            && self.keyframes[self.cursor + 1].time <= time
-            && steps < 8
-        {
+        while self.cursor + 1 < self.keyframes.len() && self.keyframes[self.cursor + 1].time <= time && steps < 8 {
             self.cursor += 1;
             steps += 1;
         }
@@ -106,10 +103,7 @@ impl<T: Tweenable> Anim<T> {
         if (self.cursor + 1 < self.keyframes.len() && self.keyframes[self.cursor + 1].time <= time)
             || (self.cursor != 0 && self.keyframes[self.cursor].time > time)
         {
-            self.cursor = self
-                .keyframes
-                .partition_point(|kf| kf.time <= time)
-                .saturating_sub(1);
+            self.cursor = self.keyframes.partition_point(|kf| kf.time <= time).saturating_sub(1);
         }
         self.time = time;
         if let Some(next) = &mut self.next {

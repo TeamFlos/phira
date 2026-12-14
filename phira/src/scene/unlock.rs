@@ -1,6 +1,6 @@
-use prpr::ext::set_camera;
 use anyhow::{bail, Context, Result};
 use macroquad::prelude::*;
+use prpr::ext::set_camera;
 use prpr::{
     config::Config,
     core::{demux_audio, Anim, Keyframe, Video},

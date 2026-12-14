@@ -274,9 +274,7 @@ impl ParticleShape {
         Bindings {
             vertex_buffers: vec![geometry_vertex_buffer, positions_vertex_buffer],
             index_buffer,
-            images: vec![
-                texture.map_or_else(|| ctx.new_texture_from_rgba8( 1, 1, &[255, 255, 255, 255]), |texture| texture.raw_miniquad_id())
-            ],
+            images: vec![texture.map_or_else(|| ctx.new_texture_from_rgba8(1, 1, &[255, 255, 255, 255]), |texture| texture.raw_miniquad_id())],
         }
     }
 }
@@ -436,10 +434,13 @@ impl Emitter {
     pub fn new(mut config: EmitterConfig) -> Emitter {
         let InternalGlContext { quad_context: ctx, .. } = unsafe { get_internal_gl() };
 
-        if config.texture.is_none() { config.texture = Some(Texture2D::from_rgba8(1, 1, &[255; 4])); }
+        if config.texture.is_none() {
+            config.texture = Some(Texture2D::from_rgba8(1, 1, &[255; 4]));
+        }
 
         // empty, dynamic instance-data vertex buffer
-        let positions_vertex_buffer = ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<GpuParticle>(Self::MAX_PARTICLES));
+        let positions_vertex_buffer =
+            ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<GpuParticle>(Self::MAX_PARTICLES));
 
         let bindings = config.shape.build_bindings(ctx, positions_vertex_buffer, config.texture.clone());
 
@@ -458,14 +459,28 @@ impl Emitter {
             let vertex = preprocess_shader(vertex, &config);
             let fragment = preprocess_shader(fragment, &config);
 
-            ctx.new_shader(ShaderSource::Glsl { vertex: &vertex, fragment: &fragment }, shader::meta()).unwrap()
+            ctx.new_shader(
+                ShaderSource::Glsl {
+                    vertex: &vertex,
+                    fragment: &fragment,
+                },
+                shader::meta(),
+            )
+            .unwrap()
         };
 
         let blend_mode = config.blend_mode.blend_state();
         let pipeline = particle_pipeline(ctx, shader, blend_mode);
 
-        let post_processing_shader =
-            ctx.new_shader(ShaderSource::Glsl { vertex: post_processing_shader::VERTEX, fragment: post_processing_shader::FRAGMENT }, post_processing_shader::meta()).unwrap();
+        let post_processing_shader = ctx
+            .new_shader(
+                ShaderSource::Glsl {
+                    vertex: post_processing_shader::VERTEX,
+                    fragment: post_processing_shader::FRAGMENT,
+                },
+                post_processing_shader::meta(),
+            )
+            .unwrap();
 
         let post_processing_pipeline = ctx.new_pipeline(
             &[BufferLayout::default(), BufferLayout::default()],
@@ -484,14 +499,12 @@ impl Emitter {
             },
         );
         let post_processing_pass = {
-            let color_img = ctx.new_render_texture(
-                TextureParams {
-                    width: 320,
-                    height: 200,
-                    format: TextureFormat::RGBA8,
-                    ..Default::default()
-                },
-            );
+            let color_img = ctx.new_render_texture(TextureParams {
+                width: 320,
+                height: 200,
+                format: TextureFormat::RGBA8,
+                ..Default::default()
+            });
             ctx.texture_set_filter(color_img, FilterMode::Nearest, MipmapFilterMode::None);
 
             ctx.new_render_pass(color_img, None)
@@ -647,7 +660,11 @@ impl Emitter {
         }
 
         for (gpu, cpu) in self.gpu_particles.iter_mut().zip(&mut self.cpu_counterpart) {
-            let progress = if cpu.lifetime > 0.0 { (cpu.lived / cpu.lifetime).clamp(0.0, 1.0) } else { 1.0 };
+            let progress = if cpu.lifetime > 0.0 {
+                (cpu.lived / cpu.lifetime).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             // TODO: this is not quite the way to apply acceleration, this is not
             // fps independent and just wrong
             cpu.velocity += cpu.velocity * self.config.linear_accel * dt;
@@ -676,7 +693,11 @@ impl Emitter {
             cpu.velocity += self.config.gravity * dt;
 
             if let Some(atlas) = &self.config.atlas {
-                let progress = if cpu.lifetime > 0.0 { (cpu.lived / cpu.lifetime).clamp(0.0, 1.0) } else { 1.0 };
+                let progress = if cpu.lifetime > 0.0 {
+                    (cpu.lived / cpu.lifetime).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
                 let frames = atlas.end_index - atlas.start_index;
                 cpu.frame = (progress * frames as f32) as u16;
                 cpu.frame = cpu.frame.min(frames - 1) + atlas.start_index;
@@ -877,29 +898,29 @@ mod post_processing_shader {
 
 fn particle_pipeline(ctx: &mut Context, shader: ShaderId, blend_mode: BlendState) -> Pipeline {
     ctx.new_pipeline(
-            &[
-                BufferLayout::default(),
-                BufferLayout {
-                    step_func: VertexStep::PerInstance,
-                    ..Default::default()
-                },
-            ],
-            &[
-                VertexAttribute::with_buffer("in_attr_pos", VertexFormat::Float3, 0),
-                VertexAttribute::with_buffer("in_attr_uv", VertexFormat::Float2, 0),
-                VertexAttribute::with_buffer("in_attr_color", VertexFormat::Float4, 0),
-                VertexAttribute::with_buffer("in_attr_inst_pos", VertexFormat::Float4, 1),
-                VertexAttribute::with_buffer("in_attr_inst_uv", VertexFormat::Float4, 1),
-                VertexAttribute::with_buffer("in_attr_inst_data", VertexFormat::Float4, 1),
-                VertexAttribute::with_buffer("in_attr_inst_color", VertexFormat::Float4, 1),
-            ],
-            shader,
-            PipelineParams {
-                color_blend: Some(blend_mode),
-                alpha_blend: Some(BlendState::new(Equation::Add, BlendFactor::Zero, BlendFactor::One)),
+        &[
+            BufferLayout::default(),
+            BufferLayout {
+                step_func: VertexStep::PerInstance,
                 ..Default::default()
             },
-        )
+        ],
+        &[
+            VertexAttribute::with_buffer("in_attr_pos", VertexFormat::Float3, 0),
+            VertexAttribute::with_buffer("in_attr_uv", VertexFormat::Float2, 0),
+            VertexAttribute::with_buffer("in_attr_color", VertexFormat::Float4, 0),
+            VertexAttribute::with_buffer("in_attr_inst_pos", VertexFormat::Float4, 1),
+            VertexAttribute::with_buffer("in_attr_inst_uv", VertexFormat::Float4, 1),
+            VertexAttribute::with_buffer("in_attr_inst_data", VertexFormat::Float4, 1),
+            VertexAttribute::with_buffer("in_attr_inst_color", VertexFormat::Float4, 1),
+        ],
+        shader,
+        PipelineParams {
+            color_blend: Some(blend_mode),
+            alpha_blend: Some(BlendState::new(Equation::Add, BlendFactor::Zero, BlendFactor::One)),
+            ..Default::default()
+        },
+    )
 }
 
 impl Drop for Emitter {
@@ -909,7 +930,12 @@ impl Drop for Emitter {
         let ctx = gl.quad_context;
         ctx.delete_render_pass(self.post_processing_pass);
         ctx.delete_texture(self.post_processing_bindings.images[0]);
-        for &buffer in self.bindings.vertex_buffers.iter().chain(self.post_processing_bindings.vertex_buffers.iter()) {
+        for &buffer in self
+            .bindings
+            .vertex_buffers
+            .iter()
+            .chain(self.post_processing_bindings.vertex_buffers.iter())
+        {
             ctx.delete_buffer(buffer);
         }
         ctx.delete_buffer(self.bindings.index_buffer);

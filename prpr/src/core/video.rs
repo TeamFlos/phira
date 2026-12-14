@@ -38,17 +38,15 @@ pub struct Video {
 }
 
 fn new_tex(w: u32, h: u32) -> Texture2D {
-    Texture2D::from_miniquad_texture_owned(unsafe { get_internal_gl() }.quad_context.new_render_texture(
-        TextureParams {
-            width: w,
-            height: h,
-            format: TextureFormat::Alpha,
-            min_filter: FilterMode::Linear,
-            mag_filter: FilterMode::Linear,
-            wrap: TextureWrap::Clamp,
-            ..Default::default()
-        },
-    ))
+    Texture2D::from_miniquad_texture_owned(unsafe { get_internal_gl() }.quad_context.new_render_texture(TextureParams {
+        width: w,
+        height: h,
+        format: TextureFormat::Alpha,
+        min_filter: FilterMode::Linear,
+        mag_filter: FilterMode::Linear,
+        wrap: TextureWrap::Clamp,
+        ..Default::default()
+    }))
 }
 
 impl Video {
@@ -62,7 +60,11 @@ impl Video {
         let w = format.width as u32;
         let h = format.height as u32;
 
-        let material = load_material(miniquad::ShaderSource::Glsl { vertex: shader::VERTEX, fragment: shader::FRAGMENT },
+        let material = load_material(
+            miniquad::ShaderSource::Glsl {
+                vertex: shader::VERTEX,
+                fragment: shader::FRAGMENT,
+            },
             MaterialParams {
                 pipeline_params: PipelineParams::default(),
                 uniforms: Vec::new(),

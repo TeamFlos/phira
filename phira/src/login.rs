@@ -937,7 +937,7 @@ impl Login {
                 self.btn_method_hykb.render_shadow(ui, r, t, |ui, path| {
                     ui.fill_path(&path, green);
                     let ir = Rect::new(r.x + 0.03, r.center().y - 0.045, 0.09, 0.09);
-                    ui.fill_rect(ir, (*self.icons.hykb, ir, ScaleType::Fit));
+                    ui.fill_rect(ir, ((*self.icons.hykb).clone(), ir, ScaleType::Fit));
                     ui.text(tl!("login-method-hykb"))
                         .pos(ir.right() + 0.03, r.center().y - 0.016)
                         .anchor(0., 0.5)
@@ -958,7 +958,7 @@ impl Login {
                 self.btn_method_email.render_shadow(ui, r, t, |ui, path| {
                     ui.fill_path(&path, semi_black(0.4));
                     let ir = Rect::new(r.x + 0.03, r.center().y - 0.04, 0.08, 0.08);
-                    ui.fill_rect(ir, (*self.icons.msg, ir, ScaleType::Fit, semi_white(0.9)));
+                    ui.fill_rect(ir, ((*self.icons.msg).clone(), ir, ScaleType::Fit, semi_white(0.9)));
                     ui.text(tl!("login-method-email"))
                         .pos(ir.right() + 0.035, r.center().y)
                         .anchor(0., 0.5)

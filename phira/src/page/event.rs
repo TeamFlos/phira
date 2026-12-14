@@ -209,7 +209,10 @@ impl Page for EventPage {
                     ui.fill_rect(r, ((*self.icons.back).clone(), r, ScaleType::CropCenter, semi_white(if self.index == 0 { 0.3 } else { 1. })));
                 });
                 ui.with(Rotation2::new(-std::f32::consts::FRAC_PI_2).into(), |ui| {
-                    ui.fill_rect(r, ((*self.icons.back).clone(), r, ScaleType::CropCenter, semi_white(if self.index + 1 >= events.len() { 0.3 } else { 1. })));
+                    ui.fill_rect(
+                        r,
+                        ((*self.icons.back).clone(), r, ScaleType::CropCenter, semi_white(if self.index + 1 >= events.len() { 0.3 } else { 1. })),
+                    );
                 });
                 if events.is_empty() {
                     ui.text(ttl!("list-empty")).anchor(0.5, 0.5).no_baseline().size(1.4).draw();
