@@ -1,3 +1,5 @@
+#![feature(portable_simd)]
+
 pub mod bin;
 pub mod config;
 pub mod core;
@@ -31,8 +33,7 @@ pub fn build_conf() -> macroquad::window::Conf {
             // The local backend currently supports Vulkan on Windows and Linux.
             // Retain the platform renderer elsewhere, including browser builds.
             rendering_backend: if cfg!(all(any(target_os = "windows", target_os = "linux"), not(target_env = "ohos")))
-                && !std::env::var("PHIRA_RENDER_BACKEND")
-                    .is_ok_and(|value| value.eq_ignore_ascii_case("opengl"))
+                && !std::env::var("PHIRA_RENDER_BACKEND").is_ok_and(|value| value.eq_ignore_ascii_case("opengl"))
             {
                 miniquad::conf::RenderingBackend::Vulkan
             } else {

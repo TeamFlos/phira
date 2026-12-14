@@ -1,6 +1,8 @@
+#[cfg(not(target_arch = "wasm32"))]
+use super::note::scheduler::{History, NoteWorkers, TailQueue};
 use super::{chart::ChartSettings, object::CtrlObject, Anim, AnimFloat, BpmList, Matrix, Note, Object, Point, RenderConfig, Resource, Vector};
 use super::{
-    note::{NoteRenderContext, RenderFrame},
+    note::{NoteRenderContext, PlainNoteCuller, RenderFrame},
     resource::NoteBuffer,
 };
 use crate::{
@@ -14,7 +16,9 @@ use nalgebra::Rotation2;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use serde::Deserialize;
-use std::cell::RefCell;
+use std::{cell::RefCell, ops::Range};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -88,54 +92,59 @@ pub enum JudgeLineKind {
     Paint(Anim<f32>, RefCell<(Option<RenderTarget>, bool)>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct JudgeLineCache {
+    plain_cull: super::note::PlainNoteCache,
     update_order: Vec<u32>,
     not_plain_count: usize,
-    above_indices: Vec<usize>,
-    below_indices: Vec<usize>,
+    not_plain_above_count: usize,
+    not_plain_grouped: bool,
+    above_indices: Vec<Range<usize>>,
+    below_indices: Vec<Range<usize>>,
 }
 
 impl JudgeLineCache {
     pub fn new(notes: &mut [Note]) -> Self {
         notes
             .sort_by_key(|it| (it.plain(), !it.above, it.speed.not_nan(), ((it.height + it.object.translation.1.now() as f64) * it.speed).not_nan()));
-        let mut res = Self {
-            update_order: Vec::new(),
-            not_plain_count: 0,
-            above_indices: Vec::new(),
-            below_indices: Vec::new(),
-        };
+        let mut res = Self::default();
         res.reset(notes);
         res
     }
 
-    pub(crate) fn reset(&mut self, notes: &mut [Note]) {
-        self.update_order = (0..notes.len() as u32).collect();
+    pub(crate) fn reset(&mut self, notes: &[Note]) {
+        self.plain_cull = super::note::PlainNoteCache::new(notes);
+        self.update_order.clear();
+        self.update_order.extend(0..notes.len() as u32);
         self.above_indices.clear();
         self.below_indices.clear();
         let mut index = notes.iter().position(|it| it.plain()).unwrap_or(notes.len());
         self.not_plain_count = index;
-        while notes.get(index).is_some_and(|it| it.above) {
-            self.above_indices.push(index);
-            let speed = notes[index].speed;
-            loop {
+        self.not_plain_above_count = notes[..index].iter().take_while(|it| it.above).count();
+        self.not_plain_grouped = !notes[self.not_plain_above_count..index].iter().any(|it| it.above);
+        // Preserve the first above/below split even for an edited, unsorted tail.
+        for (above, ranges) in [(true, &mut self.above_indices), (false, &mut self.below_indices)] {
+            while index < notes.len() && (!above || notes[index].above) {
+                let start = index;
+                let speed = notes[start].speed;
                 index += 1;
-                if !notes.get(index).is_some_and(|it| it.above && it.speed == speed) {
-                    break;
+                while index < notes.len() && (!above || notes[index].above) && notes[index].speed == speed {
+                    index += 1;
                 }
+                ranges.push(start..index);
             }
         }
-        while index != notes.len() {
-            self.below_indices.push(index);
-            let speed = notes[index].speed;
-            loop {
-                index += 1;
-                if !notes.get(index).is_some_and(|it| it.speed == speed) {
-                    break;
-                }
-            }
-        }
+    }
+
+    fn side(&self, above: bool) -> (Range<usize>, &[Range<usize>]) {
+        let complex = if !self.not_plain_grouped {
+            0..self.not_plain_count
+        } else if above {
+            0..self.not_plain_above_count
+        } else {
+            self.not_plain_above_count..self.not_plain_count
+        };
+        (complex, if above { &self.above_indices } else { &self.below_indices })
     }
 }
 
@@ -163,218 +172,387 @@ pub struct JudgeLine {
     pub cache: JudgeLineCache,
 }
 
-/// A worker only borrows animation data. In particular it cannot access the
-/// line's textures, paint render pass, RefCell controls or Resource effects.
-pub(crate) struct LineUpdateTask<'a> {
-    object: &'a mut Object,
-    notes: &'a mut [Note],
-    active: &'a [u32],
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LineLocalTransform {
+    pub time: f64,
+    pub rotation: f32,
+    pub translation: Vector,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct LineRenderTask<'a> {
+    object: &'a Object,
+    height: &'a AnimFloat,
+    incline: &'a AnimFloat,
+    color: &'a Anim<Color>,
+    animation: LineRenderAnimation<'a>,
     notes: &'a [Note],
     cache: &'a JudgeLineCache,
-    ctrl: CtrlObject,
-    model: Matrix,
-    alpha: f32,
-    line_height: f64,
     show_below: bool,
-    incline_sin: f32,
+}
+
+#[derive(Clone, Copy)]
+enum LineRenderAnimation<'a> {
+    None,
+    Float(&'a AnimFloat),
+    Text(&'a Anim<String>),
+}
+
+#[derive(Default)]
+struct LineVisual {
+    alpha: f32,
+    color: Option<Color>,
+    model: Matrix,
+    scaled_model: Matrix,
+    scaled: bool,
+    progress: f32,
+    text: String,
+}
+
+impl LineVisual {
+    fn set_scale(&mut self, object: &Object) {
+        // Thickness historically uses zero for a missing Y scale, geometry uses one.
+        let scale_y = object.scale.1.now_opt();
+        let scale = Vector::new(object.scale.0.now_opt().unwrap_or(1.), scale_y.unwrap_or(1.));
+        self.scaled = (scale_y.unwrap_or_default() - 1.).abs() > 1e-4;
+        self.scaled_model = self.model * Matrix::new_nonuniform_scaling(&scale);
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct LineRenderBuffer {
-    notes: RefCell<NoteBuffer>,
+    visual: LineVisual,
+    notes: NoteBuffer,
     ctrl: CtrlObject,
     bpm: BpmList,
     bpm_queried: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    chunks: Vec<NoteRenderChunk>,
+    #[cfg(not(target_arch = "wasm32"))]
+    history: History,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct NoteRenderChunk {
+    range: Range<usize>,
+    above: bool,
+    plain: bool,
+    notes: NoteBuffer,
 }
 
 impl LineRenderTask<'_> {
-    pub(crate) fn prepare(&self, buffer: &mut LineRenderBuffer, frame: &RenderFrame, bpm: &BpmList, settings: &ChartSettings) {
-        buffer.notes.borrow_mut().clear();
-        buffer.ctrl = self.ctrl.clone();
-        buffer.bpm = bpm.clone();
+    pub(crate) fn prepare(
+        self,
+        buffer: &mut LineRenderBuffer,
+        frame: &RenderFrame,
+        bpm: &BpmList,
+        settings: &ChartSettings,
+        #[cfg(not(target_arch = "wasm32"))] workers: Option<&NoteWorkers>,
+    ) {
+        // Snapshot animation even for decorative lines without notes.
+        buffer.visual.alpha = self.object.alpha.now_opt().unwrap_or(1.0) * frame.alpha;
+        buffer.visual.color = self.color.now_opt();
+        buffer.visual.set_scale(self.object);
+        match self.animation {
+            LineRenderAnimation::Float(anim) => buffer.visual.progress = anim.now(),
+            LineRenderAnimation::Text(anim) => buffer.visual.text = anim.now(),
+            LineRenderAnimation::None => {}
+        }
+        buffer.notes.clear();
         buffer.bpm_queried = false;
+        if self.notes.is_empty() {
+            return;
+        }
+        let mut appear_before = f64::INFINITY;
+        let mut draw_below = self.show_below;
+        let alpha = buffer.visual.alpha;
+        if alpha < 0. {
+            if !settings.pe_alpha_extension {
+                return;
+            }
+            match (-alpha).floor() as u32 {
+                1 => return,
+                2 => draw_below = false,
+                w if (100..1000).contains(&w) => appear_before = (w as f64 - 100.) / 10.,
+                _ => {}
+            }
+        }
         let mut context = NoteRenderContext {
             frame,
-            model_stack: vec![self.model],
-            note_buffer: &buffer.notes,
+            model: buffer.visual.model,
+            note_buffer: &mut buffer.notes,
         };
         let mut config = RenderConfig {
             settings,
             ctrl_obj: &mut buffer.ctrl,
-            line_height: self.line_height,
-            appear_before: f64::INFINITY,
-            draw_below: self.show_below,
-            incline_sin: self.incline_sin,
+            line_height: self.height.now() as f64,
+            appear_before,
+            draw_below,
+            incline_sin: self.incline.now_opt().map(|it| it.to_radians().sin()).unwrap_or_default(),
         };
-        if self.alpha < 0.0 {
-            if !settings.pe_alpha_extension {
-                return;
-            }
-            let w = (-self.alpha).floor() as u32;
-            match w {
-                1 => return,
-                2 => config.draw_below = false,
-                w if (100..1000).contains(&w) => config.appear_before = (w as f64 - 100.) / 10.,
-                w if (1000..2000).contains(&w) => {}
-                _ => {}
-            }
+        let agg = frame.aggressive;
+        let ctrl = &config.ctrl_obj;
+        let simple =
+            !agg && !appear_before.is_finite() && ctrl.alpha.is_default() && ctrl.size.is_default() && ctrl.pos.is_default() && ctrl.y.is_default();
+        let culler = if simple && config.incline_sin == 0. && self.notes.len() >= 8 {
+            frame.culler.as_ref()
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(workers) = workers.filter(|_| simple && (self.notes.len() >= 2048 || self.cache.not_plain_count >= 256)) {
+            self.prepare_chunks(&mut context, &mut config, &mut buffer.chunks, &mut buffer.history, culler, workers);
+            return;
         }
-        // Preserve the original inversion and min/max expression order.
-        let screen_to_world = |point| self.model.try_inverse().unwrap().transform_point(&point);
-        let (vw, vh) = (1.1, 1.);
-        let p = [
-            screen_to_world(Point::new(-vw, -vh)),
-            screen_to_world(Point::new(-vw, vh)),
-            screen_to_world(Point::new(vw, -vh)),
-            screen_to_world(Point::new(vw, vh)),
-        ];
-        let height_above = p[0].y.max(p[1].y.max(p[2].y.max(p[3].y))) * frame.aspect_ratio;
-        let height_below = -p[0].y.min(p[1].y.min(p[2].y.min(p[3].y))) * frame.aspect_ratio;
-        let agg = frame.config.aggressive;
-        for note in self.notes.iter().take(self.cache.not_plain_count).filter(|it| it.above) {
-            buffer.bpm_queried |= note.render_prepared(&mut context, &mut config, &mut buffer.bpm);
+        if config.appear_before.is_finite() {
+            buffer.bpm.clone_from(bpm);
         }
-        for index in &self.cache.above_indices {
-            let speed = self.notes[*index].speed;
-            let limit = height_above as f64 / speed;
-            for note in self.notes[*index..].iter() {
-                if !note.above || speed != note.speed {
-                    break;
+        // These bounds are consumed only by aggressive early termination.
+        let (height_above, height_below) = if agg {
+            let inverse = context.model.try_inverse().unwrap();
+            let screen_to_world = |point| inverse.transform_point(&point);
+            let (vw, vh) = (1.1, 1.);
+            let p = [
+                screen_to_world(Point::new(-vw, -vh)),
+                screen_to_world(Point::new(-vw, vh)),
+                screen_to_world(Point::new(vw, -vh)),
+                screen_to_world(Point::new(vw, vh)),
+            ];
+            (p[0].y.max(p[1].y.max(p[2].y.max(p[3].y))) * frame.aspect_ratio, -p[0].y.min(p[1].y.min(p[2].y.min(p[3].y))) * frame.aspect_ratio)
+        } else {
+            (0., 0.)
+        };
+        let mut render_side = |above: bool, context: &mut NoteRenderContext| {
+            let (complex, indices) = self.cache.side(above);
+            for note in &self.notes[complex] {
+                if self.cache.not_plain_grouped || note.above == above {
+                    buffer.bpm_queried |= note.render_prepared(context, &mut config, &mut buffer.bpm);
                 }
-                if agg && note.height - config.line_height + note.object.translation.1.now() as f64 > limit {
-                    break;
+            }
+            let height = if above { height_above } else { height_below };
+            for range in indices {
+                let index = range.start;
+                let speed = self.notes[index].speed;
+                if speed.is_nan() {
+                    continue;
                 }
-                buffer.bpm_queried |= note.render_prepared(&mut context, &mut config, &mut buffer.bpm);
-            }
-        }
-        context.with_model(Matrix::identity().append_nonuniform_scaling(&Vector::new(1.0, -1.0)), |context| {
-            for note in self.notes.iter().take(self.cache.not_plain_count).filter(|it| !it.above) {
-                buffer.bpm_queried |= note.render_prepared(context, &mut config, &mut buffer.bpm);
-            }
-            for index in &self.cache.below_indices {
-                let speed = self.notes[*index].speed;
-                let limit = height_below as f64 / speed;
-                for note in self.notes[*index..].iter() {
-                    if speed != note.speed {
-                        break;
+                if let Some(culler) = culler {
+                    if culler.render_group(&self.notes[range.clone()], &self.cache.plain_cull, index, context, &mut config, &mut buffer.bpm) {
+                        continue;
                     }
+                }
+                let limit = height as f64 / speed;
+                for note in self.notes[range.clone()].iter() {
                     if agg && note.height - config.line_height + note.object.translation.1.now() as f64 > limit {
                         break;
                     }
                     buffer.bpm_queried |= note.render_prepared(context, &mut config, &mut buffer.bpm);
                 }
             }
-        });
-    }
-}
-
-impl LineUpdateTask<'_> {
-    pub(crate) fn prepare(&mut self, time: f64, parallel: bool) {
-        self.object.set_time(time);
-        self.prepare_notes(time, parallel);
+        };
+        render_side(true, &mut context);
+        context.with_model(Matrix::identity().append_nonuniform_scaling(&Vector::new(1.0, -1.0)), |context| render_side(false, context));
     }
 
-    fn prepare_notes(&mut self, time: f64, parallel: bool) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if parallel && self.active.len() >= 1024 {
-            // Active IDs are sorted and retain never changes their order.
-            // Split disjoint spans rather than sharing mutable notes with jobs.
-            let mut spans = Vec::with_capacity(self.active.len().div_ceil(128));
-            let mut remaining = &mut *self.notes;
-            let mut offset = 0;
-            for ids in self.active.chunks(128) {
-                let end = *ids.last().unwrap() as usize + 1;
-                let (span, rest) = remaining.split_at_mut(end - offset);
-                spans.push((span, ids, offset));
-                remaining = rest;
-                offset = end;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prepare_chunks(
+        &self,
+        context: &mut NoteRenderContext,
+        config: &mut RenderConfig,
+        storage: &mut Vec<NoteRenderChunk>,
+        history: &mut History,
+        culler: Option<&PlainNoteCuller>,
+        workers: &NoteWorkers,
+    ) {
+        let frame = context.frame;
+        let model = context.model;
+        let mut count = 0;
+        let mut add = |range: Range<usize>, above, plain| {
+            // Both chunk sizes preserve four-note SIMD boundaries. Buffers
+            // survive frames; workers never append into another worker output.
+            let size = if plain { 512 } else { 128 };
+            for start in (range.start..range.end).step_by(size) {
+                if count == storage.len() {
+                    storage.push(NoteRenderChunk::default());
+                }
+                let chunk = &mut storage[count];
+                chunk.range = start..(start + size).min(range.end);
+                chunk.above = above;
+                chunk.plain = plain;
+                count += 1;
             }
-            spans.par_iter_mut().with_max_len(1).for_each(|(span, ids, offset)| {
-                for &id in *ids {
-                    span[id as usize - *offset].object.set_time(time);
+        };
+        for above in [true, false] {
+            let (complex, indices) = self.cache.side(above);
+            add(complex, above, false);
+            for range in indices {
+                add(range.clone(), above, true);
+            }
+        }
+        let chunks = &mut storage[..count];
+        let render_chunk = |chunk: &mut NoteRenderChunk| {
+            chunk.notes.clear();
+            let mut ctrl = CtrlObject::default();
+            let mut bpm = BpmList::default();
+            let mut config = RenderConfig {
+                ctrl_obj: &mut ctrl,
+                ..*config
+            };
+            let mut context = NoteRenderContext {
+                frame,
+                model,
+                note_buffer: &mut chunk.notes,
+            };
+            let mut render = |context: &mut NoteRenderContext| {
+                let notes = &self.notes[chunk.range.clone()];
+                if chunk.plain && notes[0].speed.is_nan() {
+                    return;
+                }
+                if chunk.plain
+                    && culler
+                        .is_some_and(|culler| culler.render_group(notes, &self.cache.plain_cull, chunk.range.start, context, &mut config, &mut bpm))
+                {
+                    return;
+                }
+                for note in notes {
+                    if !chunk.plain && note.above != chunk.above {
+                        continue;
+                    }
+                    note.render_prepared(context, &mut config, &mut bpm);
+                }
+            };
+            if chunk.above {
+                render(&mut context);
+            } else {
+                context.with_model(Matrix::identity().append_nonuniform_scaling(&Vector::new(1., -1.)), render);
+            }
+        };
+        if count < 8 || !workers.available() {
+            chunks.par_iter_mut().with_max_len(1).for_each(render_chunk);
+        } else if history.allows(chunks.iter().map(|chunk| usize::from(chunk.plain))) {
+            let items = chunks.iter_mut().map(|chunk| (usize::from(chunk.plain), std::mem::take(chunk)));
+            let queue = Arc::new(TailQueue::new(frame.time.to_bits(), items, *history));
+            workers.assist(
+                count,
+                || {
+                    let Some(mut work) = queue.request_tail() else { return false };
+                    let started = Instant::now();
+                    render_chunk(&mut work.data);
+                    queue.helper_done(&work, started.elapsed());
+                    let sent = Instant::now();
+                    let queue = Arc::clone(&queue);
+                    workers.submit(move || queue.delivered(work, sent));
+                    true
+                },
+                || {
+                    while let Some(mut work) = queue.front() {
+                        let started = Instant::now();
+                        render_chunk(&mut work.data);
+                        queue.primary_done(work, started.elapsed());
+                    }
+                },
+            );
+            *history = queue.finish(chunks);
+        } else {
+            // Sample one chunk of each fixed size while doing useful work.
+            // A rejected prediction keeps the existing Rayon path and does
+            // not allocate queues or wake the recording pool.
+            history.next_sample();
+            let mut samples = [None; 2];
+            for (index, chunk) in chunks.iter_mut().enumerate() {
+                let class = usize::from(chunk.plain);
+                if samples[class].is_none() && history.needs_sample(class) {
+                    let started = Instant::now();
+                    render_chunk(chunk);
+                    history.observe_primary(class, started.elapsed());
+                    samples[class] = Some(index);
+                }
+            }
+            chunks.par_iter_mut().enumerate().with_max_len(1).for_each(|(index, chunk)| {
+                if samples[usize::from(chunk.plain)] != Some(index) {
+                    render_chunk(chunk);
                 }
             });
-            return;
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = parallel;
-        for &id in self.active {
-            self.notes[id as usize].object.set_time(time);
+        for chunk in chunks.iter() {
+            context.note_buffer.append(&chunk.notes);
+        }
+        // Default controls have no animation cursor to advance. Only the last
+        // eligible note in draw order determines their final height.
+        if let Some(note) = chunks.iter().rev().find_map(|chunk| {
+            let notes = &self.notes[chunk.range.clone()];
+            if chunk.plain && notes[0].speed.is_nan() {
+                return None;
+            }
+            notes.iter().rev().find(|note| {
+                (chunk.plain || note.above == chunk.above)
+                    && (!matches!(note.judge, JudgeStatus::Judged) || matches!(note.kind, super::NoteKind::Hold { .. }))
+            })
+        }) {
+            note.init_ctrl_obj(config.ctrl_obj, config.line_height);
         }
     }
 }
 
 impl JudgeLine {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pending_updates(&self) -> usize {
         self.cache.update_order.len()
     }
 
-    pub(crate) fn update_task(&mut self) -> LineUpdateTask<'_> {
-        LineUpdateTask {
-            object: &mut self.object,
-            notes: &mut self.notes,
-            active: &self.cache.update_order,
+    // Workers own disjoint mutable lines. GPU state and effects stay on the main thread.
+    pub(crate) fn prepare_update(&mut self, time: f64, parallel: bool) -> LineLocalTransform {
+        self.object.set_time(time);
+        self.height.set_time(time);
+        self.incline.set_time(time);
+        self.color.set_time(time);
+        match &mut self.kind {
+            JudgeLineKind::Text(anim) => anim.set_time(time),
+            JudgeLineKind::Paint(anim, ..) | JudgeLineKind::TextureGif(anim, ..) => anim.set_time(time),
+            _ => {}
         }
-    }
-
-    pub fn update(&mut self, res: &mut Resource, tr: Matrix, parent_rot: f32) {
-        self.update_task().prepare_notes(res.time, false);
-        self.finish_update(res, tr, parent_rot);
+        fn update_notes(notes: &mut [Note], ids: &[u32], offset: usize, time: f64, parallel: bool) {
+            // Sorted active IDs split the notes into disjoint mutable spans.
+            #[cfg(not(target_arch = "wasm32"))]
+            if parallel && ids.len() > 128 {
+                let (left, right) = ids.split_at(ids.len().div_ceil(128) / 2 * 128);
+                let middle = right[0] as usize;
+                let (before, after) = notes.split_at_mut(middle - offset);
+                rayon::join(|| update_notes(before, left, offset, time, true), || update_notes(after, right, middle, time, true));
+                return;
+            }
+            for &id in ids {
+                notes[id as usize - offset].object.set_time(time);
+            }
+        }
+        let active = &self.cache.update_order;
+        update_notes(&mut self.notes, active, 0, time, parallel && active.len() >= 1024);
+        LineLocalTransform {
+            time,
+            rotation: self.object.rotation.now(),
+            translation: self.object.translation.now(),
+        }
     }
 
     // Keep the original line/note traversal here, including Hold deadlines,
     // control-curve cursors, particle RNG and effects for newly dead notes.
     pub(crate) fn finish_update(&mut self, res: &mut Resource, tr: Matrix, parent_rot: f32) {
-        // self.object.set_time(res.time); // this is done by chart, chart has to calculate transform for us
-        self.height.set_time(res.time);
         let line_height = self.height.now();
-        let mut ctrl_obj = self.ctrl_obj.borrow_mut();
+        let ctrl_obj = self.ctrl_obj.get_mut();
         self.cache.update_order.retain(|id| {
             let note = &mut self.notes[*id as usize];
-            note.update_effects(res, parent_rot, &tr, &mut ctrl_obj, line_height as f64);
+            note.update_effects(res, parent_rot, &tr, ctrl_obj, line_height as f64);
             !note.dead()
         });
-        drop(ctrl_obj);
-        match &mut self.kind {
-            JudgeLineKind::Text(anim) => {
-                anim.set_time(res.time);
-            }
-            JudgeLineKind::Paint(anim, ..) => {
-                anim.set_time(res.time);
-            }
-            JudgeLineKind::TextureGif(anim, ..) => {
-                anim.set_time(res.time);
-            }
-            _ => {}
+        for ranges in [&mut self.cache.above_indices, &mut self.cache.below_indices] {
+            ranges.retain_mut(|range| {
+                while range.start < range.end && matches!(self.notes[range.start].judge, JudgeStatus::Judged) {
+                    range.start += 1;
+                }
+                range.start < range.end
+            });
         }
-        self.color.set_time(res.time);
-        self.cache.above_indices.retain_mut(|index| {
-            while matches!(self.notes[*index].judge, JudgeStatus::Judged) {
-                if self
-                    .notes
-                    .get(*index + 1)
-                    .is_some_and(|it| it.above && it.speed == self.notes[*index].speed)
-                {
-                    *index += 1;
-                } else {
-                    return false;
-                }
-            }
-            true
-        });
-        self.cache.below_indices.retain_mut(|index| {
-            while matches!(self.notes[*index].judge, JudgeStatus::Judged) {
-                if self.notes.get(*index + 1).is_some_and(|it| it.speed == self.notes[*index].speed) {
-                    *index += 1;
-                } else {
-                    return false;
-                }
-            }
-            true
-        });
     }
 
     pub fn fetch_rot(&self, lines: &[JudgeLine]) -> f32 {
@@ -402,234 +580,195 @@ impl JudgeLine {
             .append_translation(&self.fetch_pos(res, lines))
     }
 
-    pub(crate) fn render_task<'a>(&'a self, res: &Resource, lines: &[JudgeLine]) -> LineRenderTask<'a> {
+    pub(crate) fn render_task<'a>(&'a self, res: &Resource, line_matrix: Matrix, buffer: &mut LineRenderBuffer) -> LineRenderTask<'a> {
+        // Keep control state in the persistent buffer instead of moving its
+        // four animations through the per-frame task vector.
+        std::mem::swap(&mut *self.ctrl_obj.borrow_mut(), &mut buffer.ctrl);
+        buffer.visual.model = res.model_stack.last().unwrap() * line_matrix;
         LineRenderTask {
+            object: &self.object,
+            height: &self.height,
+            incline: &self.incline,
+            color: &self.color,
+            animation: match &self.kind {
+                JudgeLineKind::Text(anim) => LineRenderAnimation::Text(anim),
+                JudgeLineKind::Paint(anim, ..) | JudgeLineKind::TextureGif(anim, ..) => LineRenderAnimation::Float(anim),
+                _ => LineRenderAnimation::None,
+            },
             notes: &self.notes,
             cache: &self.cache,
-            ctrl: self.ctrl_obj.borrow().clone(),
-            model: res.model_stack.last().unwrap() * self.now_transform(res, lines),
-            alpha: self.object.alpha.now_opt().unwrap_or(1.0) * res.alpha,
-            line_height: self.height.now() as f64,
             show_below: self.show_below,
-            incline_sin: self.incline.now_opt().map(|it| it.to_radians().sin()).unwrap_or_default(),
         }
-    }
-
-    pub fn render(&self, ui: &mut Ui, res: &mut Resource, lines: &[JudgeLine], bpm_list: &mut BpmList, settings: &ChartSettings, id: usize) {
-        self.render_inner(ui, res, lines, bpm_list, settings, id, None);
     }
 
     pub(crate) fn render_prepared(
         &self,
         ui: &mut Ui,
         res: &mut Resource,
-        lines: &[JudgeLine],
         bpm_list: &mut BpmList,
-        settings: &ChartSettings,
         id: usize,
-        buffer: &LineRenderBuffer,
+        cull_zero_alpha: bool,
+        buffer: &mut LineRenderBuffer,
     ) {
-        self.render_inner(ui, res, lines, bpm_list, settings, id, Some(buffer));
-    }
-
-    fn render_inner(
-        &self,
-        ui: &mut Ui,
-        res: &mut Resource,
-        lines: &[JudgeLine],
-        bpm_list: &mut BpmList,
-        settings: &ChartSettings,
-        id: usize,
-        buffer: Option<&LineRenderBuffer>,
-    ) {
-        let alpha = self.object.alpha.now_opt().unwrap_or(1.0) * res.alpha;
-        let color = self.color.now_opt();
-        let line_scaled = (self.object.scale.1.now() - 1.).abs() > 1e-4;
-        res.with_model(self.now_transform(res, lines), |res| {
-            if res.config.chart_debug {
-                res.apply_model(|_| {
-                    ui.text(id.to_string()).pos(0., -0.01).anchor(0.5, 1.).size(0.8).draw();
+        let visual = &buffer.visual;
+        if res.config.chart_debug {
+            res.apply_model_of(&visual.model, |_| {
+                ui.text(id.to_string()).pos(0., -0.01).anchor(0.5, 1.).size(0.8).draw();
+            });
+        }
+        let alpha = visual.alpha.max(0.);
+        let mut color = visual.color.unwrap_or(WHITE);
+        color.a = alpha;
+        let draw_image = |texture: &SafeTexture| {
+            let size = vec2(texture.width(), texture.height());
+            draw_texture_ex(
+                texture,
+                -size.x / 2.,
+                -size.y / 2.,
+                color,
+                DrawTextureParams {
+                    dest_size: Some(size),
+                    flip_y: true,
+                    ..Default::default()
+                },
+            );
+        };
+        res.apply_model_of(&visual.scaled_model, |res| match &self.kind {
+            JudgeLineKind::Normal => {
+                let mut color = visual.color.unwrap_or(res.judge_line_color);
+                color.a *= alpha;
+                let len = res.info.line_length;
+                let thickness = if visual.scaled { 0.0076 } else { 0.01 };
+                if cull_zero_alpha {
+                    draw_line_zero_alpha_culled(-len, 0., len, 0., thickness, color);
+                } else {
+                    draw_line(-len, 0., len, 0., thickness, color);
+                }
+            }
+            JudgeLineKind::Texture(texture, _) => {
+                if alpha != 0. {
+                    draw_image(texture);
+                }
+            }
+            JudgeLineKind::TextureGif(_, frames, _) => draw_image(frames.get_prog_frame(visual.progress)),
+            JudgeLineKind::Text(_) => {
+                res.apply_model_of(&Matrix::identity().append_nonuniform_scaling(&Vector::new(1., -1.)), |_| {
+                    ui.text(&visual.text)
+                        .pos(0., 0.)
+                        .anchor(0.5, 0.5)
+                        .size(1.)
+                        .color(color)
+                        .multiline()
+                        .draw();
                 });
             }
-            res.with_model(self.object.now_scale(Vector::default()), |res| {
-                res.apply_model(|res| match &self.kind {
-                    JudgeLineKind::Normal => {
-                        let mut color = color.unwrap_or(res.judge_line_color);
-                        color.a *= alpha.max(0.0);
-                        let len = res.info.line_length;
-                        draw_line(-len, 0., len, 0., if line_scaled { 0.0076 } else { 0.01 }, color);
+            JudgeLineKind::Paint(_, state) => {
+                let mut color = color;
+                color.a *= 2.55;
+                let mut gl = unsafe { get_internal_gl() };
+                let mut guard = state.borrow_mut();
+                let vp = get_viewport();
+                let pass = guard
+                    .0
+                    .get_or_insert_with(|| render_target(vp.2 as _, vp.3 as _))
+                    .render_pass
+                    .raw_miniquad_id();
+                gl.flush();
+                let old_pass = gl.quad_gl.get_active_render_pass();
+                gl.quad_gl.render_pass(Some(pass));
+                gl.quad_gl.viewport(None);
+                let size = visual.progress;
+                if size <= 0. {
+                    if guard.1 {
+                        clear_background(Color::default());
+                        guard.1 = false;
                     }
-                    JudgeLineKind::Texture(texture, _) => {
-                        let mut color = color.unwrap_or(WHITE);
-                        color.a = alpha.max(0.0);
-                        if color.a == 0.0 {
-                            return;
-                        }
-                        let hf = vec2(texture.width(), texture.height());
-                        draw_texture_ex(
-                            &**texture,
-                            -hf.x / 2.,
-                            -hf.y / 2.,
-                            color,
-                            DrawTextureParams {
-                                dest_size: Some(hf),
-                                flip_y: true,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    JudgeLineKind::TextureGif(anim, frames, _) => {
-                        let t = anim.now_opt().unwrap_or(0.0);
-                        let frame = frames.get_prog_frame(t);
-                        let mut color = color.unwrap_or(WHITE);
-                        color.a = alpha.max(0.0);
-                        let hf = vec2(frame.width(), frame.height());
-                        draw_texture_ex(
-                            &**frame,
-                            -hf.x / 2.,
-                            -hf.y / 2.,
-                            color,
-                            DrawTextureParams {
-                                dest_size: Some(hf),
-                                flip_y: true,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    JudgeLineKind::Text(anim) => {
-                        let mut color = color.unwrap_or(WHITE);
-                        color.a = alpha.max(0.0);
-                        let now = anim.now();
-                        res.apply_model_of(&Matrix::identity().append_nonuniform_scaling(&Vector::new(1., -1.)), |_| {
-                            ui.text(&now).pos(0., 0.).anchor(0.5, 0.5).size(1.).color(color).multiline().draw();
-                        });
-                    }
-                    JudgeLineKind::Paint(anim, state) => {
-                        let mut color = color.unwrap_or(WHITE);
-                        color.a = alpha.max(0.0) * 2.55;
-                        let mut gl = unsafe { get_internal_gl() };
-                        let mut guard = state.borrow_mut();
-                        let vp = get_viewport();
-                        let pass = guard.0.get_or_insert_with(|| render_target(vp.2 as _, vp.3 as _))
-                            .render_pass.raw_miniquad_id();
-                        gl.flush();
-                        let old_pass = gl.quad_gl.get_active_render_pass();
-                        gl.quad_gl.render_pass(Some(pass));
-                        gl.quad_gl.viewport(None);
-                        let size = anim.now();
-                        if size <= 0. {
-                            if guard.1 {
-                                clear_background(Color::default());
-                                guard.1 = false;
-                            }
-                        } else {
-                            ui.fill_circle(0., 0., size / vp.2 as f32 * 2., color);
-                            guard.1 = true;
-                        }
-                        gl.flush();
-                        gl.quad_gl.render_pass(old_pass);
-                        gl.quad_gl.viewport(Some(vp));
-                    }
-                })
-            });
-            if let JudgeLineKind::Paint(_, state) = &self.kind {
-                let guard = state.borrow_mut();
-                if guard.1 {
-                    let tex = &guard.0.as_ref().unwrap().texture;
-                    let top = 1. / res.aspect_ratio;
-                    draw_texture_ex(
-                        tex,
-                        -1.,
-                        -top,
-                        WHITE,
-                        DrawTextureParams {
-                            dest_size: Some(vec2(2., top * 2.)),
-                            ..Default::default()
-                        },
-                    );
+                } else {
+                    ui.fill_circle(0., 0., size / vp.2 as f32 * 2., color);
+                    guard.1 = true;
                 }
+                gl.flush();
+                gl.quad_gl.render_pass(old_pass);
+                gl.quad_gl.viewport(Some(vp));
             }
-            if let Some(buffer) = buffer {
-                res.note_buffer.borrow_mut().append(&buffer.notes.borrow());
-                *self.ctrl_obj.borrow_mut() = buffer.ctrl.clone();
-                if buffer.bpm_queried {
-                    *bpm_list = buffer.bpm.clone();
-                }
-                return;
-            }
-            let mut config = RenderConfig {
-                settings,
-                ctrl_obj: &mut self.ctrl_obj.borrow_mut(),
-                line_height: self.height.now() as f64,
-                appear_before: f64::INFINITY,
-                draw_below: self.show_below,
-                incline_sin: self.incline.now_opt().map(|it| it.to_radians().sin()).unwrap_or_default(),
-            };
-            if alpha < 0.0 {
-                if !settings.pe_alpha_extension {
-                    return;
-                }
-                let w = (-alpha).floor() as u32;
-                match w {
-                    1 => {
-                        return;
-                    }
-                    2 => {
-                        config.draw_below = false;
-                    }
-                    w if (100..1000).contains(&w) => {
-                        config.appear_before = (w as f64 - 100.) / 10.;
-                    }
-                    w if (1000..2000).contains(&w) => {
-                        // TODO unsupported
-                    }
-                    _ => {}
-                }
-            }
-            let (vw, vh) = (1.1, 1.);
-            let p = [
-                res.screen_to_world(Point::new(-vw, -vh)),
-                res.screen_to_world(Point::new(-vw, vh)),
-                res.screen_to_world(Point::new(vw, -vh)),
-                res.screen_to_world(Point::new(vw, vh)),
-            ];
-            let height_above = p[0].y.max(p[1].y.max(p[2].y.max(p[3].y))) * res.aspect_ratio;
-            let height_below = -p[0].y.min(p[1].y.min(p[2].y.min(p[3].y))) * res.aspect_ratio;
-            let agg = res.config.aggressive;
-            for note in self.notes.iter().take(self.cache.not_plain_count).filter(|it| it.above) {
-                note.render(res, &mut config, bpm_list);
-            }
-            for index in &self.cache.above_indices {
-                let speed = self.notes[*index].speed;
-                let limit = height_above as f64 / speed;
-                for note in self.notes[*index..].iter() {
-                    if !note.above || speed != note.speed {
-                        break;
-                    }
-                    if agg && note.height - config.line_height + note.object.translation.1.now() as f64 > limit {
-                        break;
-                    }
-                    note.render(res, &mut config, bpm_list);
-                }
-            }
-            res.with_model(Matrix::identity().append_nonuniform_scaling(&Vector::new(1.0, -1.0)), |res| {
-                for note in self.notes.iter().take(self.cache.not_plain_count).filter(|it| !it.above) {
-                    note.render(res, &mut config, bpm_list);
-                }
-                for index in &self.cache.below_indices {
-                    let speed = self.notes[*index].speed;
-                    let limit = height_below as f64 / speed;
-                    for note in self.notes[*index..].iter() {
-                        if speed != note.speed {
-                            break;
-                        }
-                        if agg && note.height - config.line_height + note.object.translation.1.now() as f64 > limit {
-                            break;
-                        }
-                        note.render(res, &mut config, bpm_list);
-                    }
-                }
-            });
         });
+        if let JudgeLineKind::Paint(_, state) = &self.kind {
+            let guard = state.borrow();
+            if guard.1 {
+                let tex = &guard.0.as_ref().unwrap().texture;
+                let top = 1. / res.aspect_ratio;
+                draw_texture_ex(
+                    tex,
+                    -1.,
+                    -top,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(2., top * 2.)),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        res.note_buffer.borrow_mut().append(&buffer.notes);
+        std::mem::swap(&mut *self.ctrl_obj.borrow_mut(), &mut buffer.ctrl);
+        if buffer.bpm_queried {
+            bpm_list.cursor = buffer.bpm.cursor;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepared_scale_keeps_geometry_and_thickness_defaults() {
+        let mut visual = LineVisual {
+            model: Matrix::new_translation(&Vector::new(2., -3.)),
+            ..Default::default()
+        };
+        let mut object = Object::default();
+        object.scale.0 = AnimFloat::fixed(-1.5);
+        for y in [None, Some(1.), Some(0.5)] {
+            object.scale.1 = y.map(AnimFloat::fixed).unwrap_or_default();
+            visual.set_scale(&object);
+            assert_eq!(visual.scaled_model, visual.model * object.now_scale(Vector::zeros()));
+            assert_eq!(visual.scaled, y != Some(1.));
+        }
+    }
+
+    #[test]
+    fn side_ranges_preserve_speed_groups_and_unsorted_complex_fallback() {
+        let note = |above, fake, speed| Note {
+            object: Object::default(),
+            kind: super::super::NoteKind::Click,
+            hitsound: super::super::HitSound::None,
+            time: 0.,
+            height: 0.,
+            speed,
+            color: WHITE,
+            fx_color: None,
+            judge_area: 1.,
+            above,
+            multiple_hint: false,
+            fake,
+            judge: JudgeStatus::NotJudged,
+        };
+        let mut notes = [
+            note(false, true, 1.),
+            note(true, true, 1.),
+            note(true, false, 1.),
+            note(true, false, 1.),
+            note(true, false, 2.),
+            note(false, false, 2.),
+        ];
+        let mut cache = JudgeLineCache::new(&mut notes);
+        assert_eq!(cache.side(true), (0..1, &[2..4, 4..5][..]));
+        assert_eq!(cache.side(false), (1..2, std::slice::from_ref(&(5..6))));
+        notes.swap(0, 1);
+        cache.reset(&notes);
+        assert!(!cache.not_plain_grouped);
+        assert_eq!(cache.side(true).0, 0..2);
+        assert_eq!(cache.side(false).0, 0..2);
     }
 }

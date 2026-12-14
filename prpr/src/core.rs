@@ -63,7 +63,7 @@ pub use prpr_avc::demux_audio;
 pub use video::{Video, VideoAttach};
 
 use crate::ui::TextPainter;
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 thread_local! {
     pub static PGR_FONT: RefCell<Option<TextPainter>> = RefCell::default();
@@ -102,52 +102,57 @@ impl Triple {
 
 #[derive(Clone, Default)] // the default is a dummy
 pub struct BpmList {
-    /// (beats, time, bpm)
-    /// time in seconds
-    elements: Vec<(f64, f64, f64)>,
-    /// cursor for searching, value is the index of `elements`
+    /// Immutable (beats, time in seconds, bpm) shared by independent query cursors.
+    elements: Arc<[(f64, f64, f64)]>,
     cursor: usize,
+    serial_only: bool,
 }
 
 impl BpmList {
-    // On ordered BPM ranges the cursor only accelerates lookup. Malformed
-    // ranges can depend on traversal history and must retain serial queries.
     pub(crate) fn supports_parallel_queries(&self) -> bool {
-        self.elements.iter().all(|&(beats, time, bpm)| beats.is_finite() && time.is_finite() && bpm.is_finite() && bpm > 0.0)
-            && self.elements.windows(2).all(|pair| pair[0].0 <= pair[1].0 && pair[0].1 <= pair[1].1)
+        !self.serial_only
     }
 
     /// Create a new BpmList from a list of (beats, bpm) pairs
     ///
     /// Basically just calculate the time for each pair(key frame)
     pub fn new(ranges: Vec<(f64, f64)>) -> Self {
-        let mut elements = Vec::new();
-        let mut time = 0.0;
-        let mut last_beats = 0.0;
-        let mut last_bpm: Option<f64> = None;
-        for (now_beats, bpm) in ranges {
-            if let Some(bpm) = last_bpm {
-                time += (now_beats - last_beats) * (60. / bpm);
+        let mut elements: Vec<(f64, f64, f64)> = Vec::with_capacity(ranges.len());
+        let mut time = 0.;
+        let mut serial_only = false;
+        for (beats, bpm) in ranges {
+            if let Some(&(prev_beats, prev_time, prev_bpm)) = elements.last() {
+                time += (beats - prev_beats) * (60. / prev_bpm);
+                serial_only |= beats < prev_beats || time < prev_time;
             }
-            last_beats = now_beats;
-            last_bpm = Some(bpm);
-            elements.push((now_beats, time, bpm));
+            // Malformed ranges can depend on traversal history.
+            serial_only |= !beats.is_finite() || !time.is_finite() || !bpm.is_finite() || bpm <= 0.;
+            elements.push((beats, time, bpm));
         }
-        BpmList { elements, cursor: 0 }
+        Self {
+            elements: elements.into(),
+            cursor: 0,
+            serial_only,
+        }
     }
 
-    /// Get the time in seconds for a given beats
-    pub fn time_beats(&mut self, beats: f64) -> f64 {
-        while let Some(kf) = self.elements.get(self.cursor + 1) {
-            if kf.0 > beats {
+    #[inline]
+    fn seek(&mut self, value: f64, key: impl Fn(&(f64, f64, f64)) -> f64) -> (f64, f64, f64) {
+        while let Some(next) = self.elements.get(self.cursor + 1) {
+            if key(next) > value {
                 break;
             }
             self.cursor += 1;
         }
-        while self.cursor != 0 && self.elements[self.cursor].0 > beats {
+        while self.cursor != 0 && key(&self.elements[self.cursor]) > value {
             self.cursor -= 1;
         }
-        let (start_beats, time, bpm) = &self.elements[self.cursor];
+        self.elements[self.cursor]
+    }
+
+    /// Get the time in seconds for a given beat.
+    pub fn time_beats(&mut self, beats: f64) -> f64 {
+        let (start_beats, time, bpm) = self.seek(beats, |entry| entry.0);
         time + (beats - start_beats) * (60. / bpm)
     }
 
@@ -158,16 +163,33 @@ impl BpmList {
 
     /// Get the beat coordinate for a given time in seconds
     pub fn beat(&mut self, time: f64) -> f64 {
-        while let Some(kf) = self.elements.get(self.cursor + 1) {
-            if kf.1 > time {
-                break;
-            }
-            self.cursor += 1;
-        }
-        while self.cursor != 0 && self.elements[self.cursor].1 > time {
-            self.cursor -= 1;
-        }
-        let (beats, start_time, bpm) = &self.elements[self.cursor];
+        let (beats, start_time, bpm) = self.seek(time, |entry| entry.1);
         beats + (time - start_time) / (60. / bpm)
+    }
+}
+
+#[cfg(test)]
+mod bpm_tests {
+    use super::*;
+
+    #[test]
+    fn cursors_share_ranges_but_seek_independently_across_ties() {
+        let mut bpm = BpmList::new(vec![(0., 120.), (4., 60.), (4., 240.)]);
+        assert!(bpm.supports_parallel_queries());
+        let mut other = bpm.clone();
+        assert!(Arc::ptr_eq(&bpm.elements, &other.elements));
+        assert_eq!(bpm.time_beats(6.), 2.5);
+        assert_eq!(other.cursor, 0);
+        assert_eq!(other.beat(2.5), 6.);
+        assert_eq!(bpm.beat(1.), 2.);
+        assert_eq!(other.time_beats(1.), 0.5);
+    }
+
+    #[test]
+    fn invalid_ranges_stay_serial() {
+        for entry in [(-1., 120.), (1., 0.), (1., -2.), (f64::NAN, 120.), (1., f64::INFINITY)] {
+            assert!(!BpmList::new(vec![(0., 120.), entry]).supports_parallel_queries());
+        }
+        assert!(!BpmList::new(vec![(0., f64::MIN_POSITIVE), (1., 120.)]).supports_parallel_queries());
     }
 }

@@ -14,25 +14,13 @@ use std::{cell::RefCell, collections::HashMap};
 // Share one bounded pool between animation updates and CPU render preparation.
 // GPU handles, Resource effects and submission stay on the main thread.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) static RENDER_POOL: Lazy<rayon::ThreadPool> = Lazy::new(|| {
-    let threads = std::env::var("PRPR_RENDER_THREADS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|&threads| threads > 0)
-        .unwrap_or_else(|| num_cpus::get_physical().clamp(1, 8));
-    let builder = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(|id| format!("chart-render-{id}"));
-    let participate =
-        std::env::var("PRPR_RENDER_MAIN_THREAD").map_or(true, |value| !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"));
-    if participate { builder.use_current_thread() } else { builder }
+static RENDER_POOL: Lazy<rayon::ThreadPool> = Lazy::new(|| {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(num_cpus::get_physical().max(1).min(num_cpus::get().max(1)))
+        .thread_name(|id| format!("chart-render-{id}"))
+        .use_current_thread()
         .build()
         .expect("failed to create chart render pool")
-});
-
-#[cfg(not(target_arch = "wasm32"))]
-static PARALLEL_UPDATE: Lazy<bool> = Lazy::new(|| {
-    std::env::var("PRPR_PARALLEL_UPDATE").map_or(true, |value| !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"))
 });
 
 #[derive(Default)]
@@ -51,6 +39,142 @@ pub struct ChartSettings {
 
 pub type HitSoundMap = HashMap<String, AudioClip>;
 
+#[derive(Default, PartialEq)]
+struct LineTransformInput {
+    parent: Option<usize>,
+    rot_with_parent: bool,
+    rotation: u32,
+    translation: [u32; 2],
+}
+
+#[derive(Clone, Copy)]
+struct LineTransform {
+    rot: f32,
+    rotation: Rotation2<f32>,
+    position: Vector,
+    matrix: Matrix,
+}
+
+#[derive(Default)]
+struct LineTransformCache {
+    nodes: Vec<usize>,
+    inputs: Vec<LineTransformInput>,
+    entries: Vec<LineTransform>,
+    aspect_bits: Option<u32>,
+}
+
+impl LineTransformCache {
+    fn rebuild_order(&mut self) {
+        let mut visits = vec![0u8; self.inputs.len()];
+        let mut path = Vec::new();
+        self.nodes.clear();
+        for start in 0..self.inputs.len() {
+            let mut node = start;
+            loop {
+                match visits[node] {
+                    2 => break,
+                    1 => panic!("Cyclic judge line parent relation at line {node}"),
+                    _ => {}
+                }
+                visits[node] = 1;
+                path.push(node);
+                match self.inputs[node].parent {
+                    Some(parent) => node = parent,
+                    None => break,
+                }
+            }
+            while let Some(visited) = path.pop() {
+                visits[visited] = 2;
+                self.nodes.push(visited);
+            }
+        }
+        self.entries.resize(
+            self.inputs.len(),
+            LineTransform {
+                rot: 0.,
+                rotation: Rotation2::new(0.),
+                position: Vector::zeros(),
+                matrix: Matrix::identity(),
+            },
+        );
+        self.aspect_bits = None;
+    }
+
+    fn evaluate(&mut self, aspect: f32) {
+        self.aspect_bits = Some(aspect.to_bits());
+        let entries = &mut self.entries;
+        let inputs = &self.inputs;
+        for &index in &self.nodes {
+            let input = &inputs[index];
+            let local = Vector::new(f32::from_bits(input.translation[0]), f32::from_bits(input.translation[1]) / aspect);
+            let parent = input.parent.map(|parent| entries[parent]);
+            let rot = match parent {
+                Some(parent) if input.rot_with_parent => f32::from_bits(input.rotation) + parent.rot,
+                _ => f32::from_bits(input.rotation),
+            };
+            let position = match parent {
+                Some(parent) => parent.position + parent.rotation * local,
+                None => local,
+            };
+            let rotation = Rotation2::new(rot.to_radians());
+            entries[index] = LineTransform {
+                rot,
+                rotation,
+                position,
+                matrix: rotation.to_homogeneous().append_translation(&position),
+            };
+        }
+    }
+
+    fn refresh(&mut self, lines: &[JudgeLine], aspect: f32, prepared: &[super::line::LineLocalTransform], time: f64) {
+        let mut structure_changed = self.inputs.len() != lines.len();
+        self.inputs.resize_with(lines.len(), LineTransformInput::default);
+        let mut changed = self.aspect_bits != Some(aspect.to_bits());
+        for (index, (input, line)) in self.inputs.iter_mut().zip(lines).enumerate() {
+            let parent = line.parent.filter(|&parent| parent < lines.len());
+            structure_changed |= input.parent != parent;
+            let local = prepared.get(index).filter(|local| local.time == time);
+            let translation = local.map_or_else(|| line.object.translation.now(), |local| local.translation);
+            let next = LineTransformInput {
+                parent,
+                rot_with_parent: line.rot_with_parent,
+                rotation: local.map_or_else(|| line.object.rotation.now(), |local| local.rotation).to_bits(),
+                translation: [translation.x.to_bits(), translation.y.to_bits()],
+            };
+            if *input != next {
+                changed = true;
+                *input = next;
+            }
+        }
+        if structure_changed {
+            self.rebuild_order();
+        }
+        if structure_changed || changed {
+            self.evaluate(aspect);
+        }
+    }
+}
+
+fn zero_alpha_line_cull(res: &Resource) -> bool {
+    if res.config.sample_count != 1 || res.chart_target.is_some() || res.camera.render_target.is_some() {
+        return false;
+    }
+    default_target_is_rgba8_unorm()
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(windows, all(target_os = "linux", not(target_env = "ohos")))))]
+fn default_target_is_rgba8_unorm() -> bool {
+    unsafe { get_internal_gl() }
+        .quad_context
+        .vulkan_context()
+        .is_some_and(|context| context.surface_format_is_rgba8_unorm())
+}
+
+#[cfg(not(all(not(target_arch = "wasm32"), any(windows, all(target_os = "linux", not(target_env = "ohos"))))))]
+fn default_target_is_rgba8_unorm() -> bool {
+    false
+}
+
 pub struct Chart {
     pub offset: f32,
     pub lines: Vec<JudgeLine>,
@@ -68,6 +192,8 @@ pub struct Chart {
 
     pub hitsounds: HitSoundMap,
     render_buffers: RefCell<Vec<LineRenderBuffer>>,
+    line_transforms: RefCell<LineTransformCache>,
+    line_animations: Vec<super::line::LineLocalTransform>,
 }
 
 impl Chart {
@@ -83,7 +209,7 @@ impl Chart {
                 }
             })
             .collect::<Vec<_>>();
-        order.sort_by_key(|it| (lines[*it].z_index, *it));
+        order.sort_unstable_by_key(|&id| (lines[id].z_index, id));
         Self {
             offset,
             lines,
@@ -96,6 +222,8 @@ impl Chart {
 
             hitsounds,
             render_buffers: RefCell::new(Vec::new()),
+            line_transforms: RefCell::default(),
+            line_animations: Vec::new(),
         }
     }
 
@@ -140,12 +268,12 @@ impl Chart {
     }
 
     pub fn reset(&mut self) {
-        self.lines
-            .iter_mut()
-            .flat_map(|it| it.notes.iter_mut())
-            .for_each(|note| note.judge = JudgeStatus::NotJudged);
+        self.line_transforms.get_mut().aspect_bits = None;
         for line in &mut self.lines {
-            line.cache.reset(&mut line.notes);
+            for note in &mut line.notes {
+                note.judge = JudgeStatus::NotJudged;
+            }
+            line.cache.reset(&line.notes);
         }
         #[cfg(feature = "video")]
         for (video, _) in &mut self.extra.videos {
@@ -157,31 +285,41 @@ impl Chart {
     }
 
     pub fn update(&mut self, res: &mut Resource) {
+        let time = res.time;
+        self.line_animations.resize(self.lines.len(), super::line::LineLocalTransform::default());
         #[cfg(not(target_arch = "wasm32"))]
-        let parallel = *PARALLEL_UPDATE
-            && RENDER_POOL.current_num_threads() > 1
-            && (self.lines.len() >= 16 || self.lines.iter().map(JudgeLine::pending_updates).sum::<usize>() >= 1024);
+        let parallel = RENDER_POOL.current_num_threads() > 1 && {
+            let mut pending = 0;
+            self.lines.iter().any(|line| {
+                pending += line.pending_updates();
+                pending >= 1024
+            })
+        };
         #[cfg(target_arch = "wasm32")]
         let parallel = false;
-        let time = res.time;
         if parallel {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let mut tasks: Vec<_> = self.lines.iter_mut().map(JudgeLine::update_task).collect();
+                let (lines, animations) = (&mut self.lines, &mut self.line_animations);
                 RENDER_POOL.install(|| {
-                    tasks.par_iter_mut().with_max_len(1).for_each(|task| task.prepare(time, true));
+                    lines
+                        .par_iter_mut()
+                        .zip(animations.par_iter_mut())
+                        .with_min_len(16)
+                        .for_each(|(line, animation)| {
+                            *animation = line.prepare_update(time, true);
+                        });
                 });
             }
         } else {
-            for line in &mut self.lines {
-                line.update_task().prepare(time, false);
+            for (line, local) in self.lines.iter_mut().zip(&mut self.line_animations) {
+                *local = line.prepare_update(time, false);
             }
         }
-        // TODO optimize
-        let trs = self.lines.iter().map(|it| it.now_transform(res, &self.lines)).collect::<Vec<_>>();
-        let rotations = self.lines.iter().map(|it| it.fetch_rot(&self.lines)).collect::<Vec<_>>();
-        for ((line, tr), rot) in self.lines.iter_mut().zip(trs).zip(rotations) {
-            line.finish_update(res, tr, rot);
+        let transforms = self.line_transforms.get_mut();
+        transforms.refresh(&self.lines, res.aspect_ratio, &self.line_animations, time);
+        for (line, transform) in self.lines.iter_mut().zip(&transforms.entries) {
+            line.finish_update(res, transform.matrix, transform.rot);
         }
         for effect in &mut self.extra.effects {
             effect.update(res);
@@ -200,7 +338,7 @@ impl Chart {
             if let Some(attach) = attach {
                 let line = &self.lines[attach.line];
                 let color = line.color.now_opt().unwrap_or(res.judge_line_color);
-                let mat = self.lines[attach.line].object.now(res);
+                let mat = line.object.now(res);
                 res.apply_model_of(&mat, |res| {
                     video.render(res.time, res.aspect_ratio, color);
                 });
@@ -208,43 +346,55 @@ impl Chart {
                 video.render(res.time, res.aspect_ratio, WHITE);
             }
         }
+        let cull_zero_alpha = zero_alpha_line_cull(res);
+        let flip_x = res.config.flip_x();
+        let flip_matrix = Matrix::new_nonuniform_scaling(&Vector::new(if flip_x { -1. } else { 1. }, -1.));
         let mut buffers = self.render_buffers.borrow_mut();
         buffers.resize_with(self.order.len(), LineRenderBuffer::default);
-        let mut guard = self.bpm_list.borrow_mut();
+        let mut bpm_list = self.bpm_list.borrow_mut();
+        let mut transforms = self.line_transforms.borrow_mut();
+        transforms.refresh(&self.lines, res.aspect_ratio, &self.line_animations, res.time);
+        let entries = &transforms.entries;
+        let frame = RenderFrame::new(res);
         #[cfg(not(target_arch = "wasm32"))]
-        let parallel = RENDER_POOL.current_num_threads() > 1 && self.order.len() > 1 && guard.supports_parallel_queries();
+        let parallel = RENDER_POOL.current_num_threads() > 1 && self.order.len() > 1 && bpm_list.supports_parallel_queries();
         #[cfg(target_arch = "wasm32")]
         let parallel = false;
+        #[cfg(not(target_arch = "wasm32"))]
         if parallel {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let frame = RenderFrame::new(res);
-                let tasks: Vec<_> = self.order.iter().map(|&id| self.lines[id].render_task(res, &self.lines)).collect();
-                let bpm_list: &BpmList = &guard;
-                let settings = &self.settings;
-                let buffer_slice = buffers.as_mut_slice();
-                RENDER_POOL.install(|| {
-                    tasks
-                        .par_iter()
-                        .zip(buffer_slice.par_iter_mut())
-                        .with_max_len(1)
-                        .for_each(|(task, buffer)| {
-                            task.prepare(buffer, &frame, bpm_list, settings);
-                        });
+            let bpm = &*bpm_list;
+            let settings = &self.settings;
+            let workers = super::note::scheduler::NoteWorkers::capture(RENDER_POOL.current_num_threads());
+            let tasks: Vec<_> = self
+                .order
+                .iter()
+                .zip(buffers.iter_mut())
+                .map(|(&id, buffer)| (self.lines[id].render_task(res, entries[id].matrix, buffer), buffer))
+                .collect();
+            RENDER_POOL.install(|| {
+                tasks.into_par_iter().with_max_len(1).for_each(|(task, buffer)| {
+                    task.prepare(buffer, &frame, bpm, settings, Some(&workers));
                 });
-            }
+            });
         }
-        res.apply_model_of(&Matrix::identity().append_nonuniform_scaling(&Vector::new(if res.config.flip_x() { -1. } else { 1. }, -1.)), |res| {
-            for (index, &id) in self.order.iter().enumerate() {
+        // apply_model_of changes only the GPU stack. Serial CPU preparation
+        // still sees the unflipped model and the preceding line's BPM cursor.
+        res.apply_model_of(&flip_matrix, |res| {
+            for (&id, buffer) in self.order.iter().zip(buffers.iter_mut()) {
+                let line = &self.lines[id];
                 if !parallel {
-                    let frame = RenderFrame::new(res);
-                    self.lines[id]
-                        .render_task(res, &self.lines)
-                        .prepare(&mut buffers[index], &frame, &guard, &self.settings);
+                    line.render_task(res, entries[id].matrix, buffer).prepare(
+                        buffer,
+                        &frame,
+                        &bpm_list,
+                        &self.settings,
+                        #[cfg(not(target_arch = "wasm32"))]
+                        None,
+                    );
                 }
-                self.lines[id].render_prepared(ui, res, &self.lines, &mut guard, &self.settings, id, &buffers[index]);
+                line.render_prepared(ui, res, &mut bpm_list, id, cull_zero_alpha, buffer);
             }
-            drop(guard);
+            drop(bpm_list);
             res.note_buffer.borrow_mut().draw_all();
             if res.config.sample_count > 1 {
                 unsafe { get_internal_gl() }.flush();
@@ -252,18 +402,54 @@ impl Chart {
                     target.blit();
                 }
             }
-            if !res.no_effect {
+            if !res.no_effect && !self.extra.effects.is_empty() {
                 let render = |res: &mut Resource| {
                     for effect in &self.extra.effects {
                         effect.render(res);
                     }
                 };
-                if res.config.flip_x() {
+                if flip_x {
                     res.apply_model_of(&Matrix::identity().append_nonuniform_scaling(&Vector::new(-1., 1.)), render);
                 } else {
                     render(res);
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transforms_follow_parent_order_and_aspect_after_reparenting() {
+        let mut cache = LineTransformCache {
+            inputs: vec![
+                LineTransformInput {
+                    parent: Some(1),
+                    rot_with_parent: true,
+                    translation: [1f32.to_bits(), 0],
+                    ..Default::default()
+                },
+                LineTransformInput {
+                    rotation: 90f32.to_bits(),
+                    translation: [0, 2f32.to_bits()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        cache.rebuild_order();
+        cache.evaluate(2.);
+        assert_eq!(cache.nodes, [1, 0]);
+        assert_eq!(cache.entries[0].rot, 90.);
+        assert!((cache.entries[0].position - Vector::new(0., 2.)).norm() < 1e-6);
+        cache.inputs[0].parent = None;
+        cache.inputs[1].parent = Some(0);
+        cache.rebuild_order();
+        cache.evaluate(1.);
+        assert_eq!(cache.nodes, [0, 1]);
+        assert_eq!(cache.entries[1].position, Vector::new(1., 2.));
     }
 }
