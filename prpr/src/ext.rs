@@ -13,7 +13,8 @@ use lyon::{
 };
 use macroquad::prelude::*;
 use miniquad::{
-    gl::GLenum, BlendFactor, BlendState, BlendValue, CompareFunc, Equation, MipmapFilterMode, PrimitiveType, StencilFaceState, StencilOp, StencilState,
+    gl::GLenum, BlendFactor, BlendState, BlendValue, CompareFunc, Equation, MipmapFilterMode, PrimitiveType, StencilFaceState, StencilOp,
+    StencilState,
 };
 use once_cell::sync::Lazy;
 use ordered_float::{FloatCore, NotNan};
@@ -119,13 +120,21 @@ pub struct SafeTexture(Arc<SafeTextureInner>);
 impl SafeTexture {
     // CPU render preparation runs on worker threads. Cache immutable metadata
     // here so it never accesses macroquad's rendering-thread context.
-    pub fn width(&self) -> f32 { self.0.2.0 }
-    pub fn height(&self) -> f32 { self.0.2.1 }
-    pub fn raw_miniquad_id(&self) -> miniquad::TextureId { self.0.1 }
-    pub(crate) fn batch_key(&self) -> u64 { self.0.3 }
+    pub fn width(&self) -> f32 {
+        self.0 .2 .0
+    }
+    pub fn height(&self) -> f32 {
+        self.0 .2 .1
+    }
+    pub fn raw_miniquad_id(&self) -> miniquad::TextureId {
+        self.0 .1
+    }
+    pub(crate) fn batch_key(&self) -> u64 {
+        self.0 .3
+    }
 
     pub fn into_inner(self) -> Texture2D {
-        self.0.0.clone()
+        self.0 .0.clone()
     }
 
     pub fn with_mipmap(self) -> Self {
@@ -138,8 +147,7 @@ impl SafeTexture {
         params.min_filter = FilterMode::Linear;
         params.mag_filter = FilterMode::Linear;
         params.mipmap_filter = MipmapFilterMode::Linear;
-        let id = ctx.new_texture(miniquad::TextureAccess::Static,
-            miniquad::TextureSource::Bytes(&bytes), params);
+        let id = ctx.new_texture(miniquad::TextureAccess::Static, miniquad::TextureSource::Bytes(&bytes), params);
         ctx.texture_generate_mipmaps(id);
         Texture2D::from_miniquad_texture_owned(id).into()
     }
@@ -212,7 +220,7 @@ pub fn get_viewport() -> (i32, i32, i32, i32) {
             .get_active_render_pass()
             .map(|it| {
                 let tex = gl.quad_context.render_pass_texture(it);
-                let (w,h) = gl.quad_context.texture_size(tex);
+                let (w, h) = gl.quad_context.texture_size(tex);
                 (w as i32, h as i32)
             })
             .unwrap_or_else(|| (screen_width() as _, screen_height() as _));
@@ -470,6 +478,13 @@ pub fn create_audio_manger(config: &Config) -> Result<AudioManager> {
     }
 }
 
+pub(crate) fn recover_audio_if_needed(audio: &mut AudioManager) -> Result<()> {
+    if audio.consume_broken() {
+        audio.start()?;
+    }
+    Ok(())
+}
+
 pub fn make_pipeline(write_color: bool, pass_op: StencilOp, test_func: CompareFunc, test_ref: i32) -> GlPipeline {
     let InternalGlContext {
         quad_gl: gl,
@@ -477,7 +492,10 @@ pub fn make_pipeline(write_color: bool, pass_op: StencilOp, test_func: CompareFu
     } = unsafe { get_internal_gl() };
     gl.make_pipeline(
         context,
-        miniquad::ShaderSource::Glsl { vertex: shader::VERTEX, fragment: shader::FRAGMENT },
+        miniquad::ShaderSource::Glsl {
+            vertex: shader::VERTEX,
+            fragment: shader::FRAGMENT,
+        },
         PipelineParams {
             color_write: (write_color, write_color, write_color, write_color),
             color_blend: Some(BlendState::new(
@@ -561,25 +579,18 @@ pub fn unzip_into<R: std::io::Read + std::io::Seek>(reader: R, dir: &crate::dir:
 }
 
 pub fn parse_time(s: &str) -> Option<f64> {
-    if s.is_empty() {
-        return None;
-    }
-    let r = s.split(':').collect::<Vec<_>>();
-    if r.len() > 3 {
-        return None;
-    }
-    let mut iter = r.into_iter().rev();
-    let mut res = iter.next().unwrap().parse::<f64>().ok()?;
+    let mut parts = s.split(':').rev();
+    let mut res = parts.next()?.parse::<f64>().ok()?;
     if res < 0. {
         return None;
     }
-    if let Some(mins) = iter.next() {
+    if let Some(mins) = parts.next() {
         res += mins.parse::<u32>().ok()? as f64 * 60.;
     }
-    if let Some(hrs) = iter.next() {
+    if let Some(hrs) = parts.next() {
         res += hrs.parse::<u32>().ok()? as f64 * 3600.;
     }
-    Some(res)
+    parts.next().is_none().then_some(res)
 }
 
 pub fn open_url(url: &str) -> Result<()> {

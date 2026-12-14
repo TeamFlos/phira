@@ -207,7 +207,7 @@ impl Scene for EndingScene {
     }
 
     fn update(&mut self, tm: &mut TimeManager) -> Result<()> {
-        self.audio.recover_if_needed()?;
+        crate::ext::recover_audio_if_needed(&mut self.audio)?;
         if tm.now() >= 0. && self.target.is_none() && self.bgm.paused() {
             self.bgm.play()?;
         }

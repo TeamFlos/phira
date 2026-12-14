@@ -7,22 +7,17 @@ use crate::{
     particle::{AtlasConfig, ColorCurve, Emitter, EmitterConfig},
 };
 use anyhow::{bail, Context, Result};
-use macroquad::prelude::*;
-use miniquad::{
-    gl::GL_LINEAR,
-    TextureId, TextureWrap,
+use macroquad::{
+    prelude::*,
+    window::{quad_vertices, QuadStreams, TexturedQuad},
 };
+use miniquad::{gl::GL_LINEAR, TextureId, TextureWrap};
 use sasa::{AudioClip, AudioManager, Sfx};
 use serde::Deserialize;
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    ops::DerefMut,
-    path::Path,
-    sync::atomic::AtomicU32,
-};
+use std::{cell::RefCell, collections::HashMap, ops::DerefMut, path::Path, sync::atomic::AtomicU32};
 
-pub const MAX_SIZE: usize = 64; // needs tweaking
+pub const MAX_SIZE: usize = 64;
+
 pub static DPI_VALUE: AtomicU32 = AtomicU32::new(250);
 pub const BUFFER_SIZE: usize = 1024;
 
@@ -139,6 +134,7 @@ impl ResPackInfo {
     }
 }
 
+#[derive(Clone)]
 pub struct NoteStyle {
     pub click: SafeTexture,
     pub hold: SafeTexture,
@@ -254,46 +250,25 @@ impl ResourcePack {
         }
         let hit_fx = image::load_from_memory(&fs.load_file("hit_fx.png").await.context("Missing hit_fx.png")?)?.into();
 
-        macro_rules! load_clip {
-            ($path:literal) => {
-                if let Some(sfx) = fs
-                    .load_file(format!("{}.ogg", $path).as_str())
-                    .await
-                    .ok()
-                    .map(|it| AudioClip::new(it))
-                    .transpose()?
-                {
-                    sfx
-                } else if let Some(sfx) = fs
-                    .load_file(format!("{}.wav", $path).as_str())
-                    .await
-                    .ok()
-                    .map(|it| AudioClip::new(it))
-                    .transpose()?
-                {
-                    sfx
-                } else if let Some(sfx) = fs
-                    .load_file(format!("{}.mp3", $path).as_str())
-                    .await
-                    .ok()
-                    .map(|it| AudioClip::new(it))
-                    .transpose()?
-                {
-                    sfx
-                } else {
-                    AudioClip::new(load_file(format!("{}.ogg", $path).as_str()).await?)?
+        async fn load_audio_clip(fs: &mut dyn FileSystem, name: &str) -> Result<AudioClip> {
+            for extension in ["ogg", "wav", "mp3"] {
+                let path = format!("{name}.{extension}");
+                if let Ok(data) = fs.load_file(&path).await {
+                    return AudioClip::new(data);
                 }
-            };
+            }
+            let path = format!("{name}.ogg");
+            AudioClip::new(load_file(&path).await?)
         }
 
         Ok(Self {
             info,
             note_style,
             note_style_mh,
-            sfx_click: load_clip!("click"),
-            sfx_drag: load_clip!("drag"),
-            sfx_flick: load_clip!("flick"),
-            ending: load_clip!("ending"),
+            sfx_click: load_audio_clip(fs, "click").await?,
+            sfx_drag: load_audio_clip(fs, "drag").await?,
+            sfx_flick: load_audio_clip(fs, "flick").await?,
+            ending: load_audio_clip(fs, "ending").await?,
             hit_fx,
         })
     }
@@ -374,86 +349,77 @@ impl ParticleEmitter {
 struct NoteBucket {
     key: (i8, u64),
     texture: TextureId,
-    vertices: Vec<Vertex>,
+    quads: QuadStreams,
 }
 
 #[derive(Default)]
-pub struct NoteBuffer(Vec<NoteBucket>);
+pub struct NoteBuffer {
+    buckets: Vec<NoteBucket>,
+    expanded: Vec<Vertex>,
+}
 
 impl NoteBuffer {
     #[inline]
-    fn bucket_mut(&mut self, key: (i8, u64), texture: TextureId) -> &mut Vec<Vertex> {
-        let index = match self.0.binary_search_by_key(&key, |bucket| bucket.key) {
+    fn bucket_mut(&mut self, key: (i8, u64), texture: TextureId) -> &mut QuadStreams {
+        let index = match self.buckets.binary_search_by_key(&key, |bucket| bucket.key) {
             Ok(index) => index,
             Err(index) => {
-                self.0.insert(
+                self.buckets.insert(
                     index,
                     NoteBucket {
                         key,
                         texture,
-                        vertices: Vec::new(),
+                        quads: QuadStreams::default(),
                     },
                 );
                 index
             }
         };
-        &mut self.0[index].vertices
+        &mut self.buckets[index].quads
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_vertices(&self) -> Vec<((i8, u64), Vertex)> {
-        self.0
-            .iter()
-            .flat_map(|bucket| bucket.vertices.iter().map(move |vertex| (bucket.key, *vertex)))
-            .collect()
-    }
-
-    pub fn push(&mut self, key: (i8, u64), texture: TextureId, vertices: [Vertex; 4]) {
-        self.bucket_mut(key, texture).extend_from_slice(&vertices);
+    pub fn push_quad(&mut self, key: (i8, u64), texture: TextureId, quad: TexturedQuad) {
+        quad.append_to(self.bucket_mut(key, texture));
     }
 
     pub(crate) fn clear(&mut self) {
-        for bucket in &mut self.0 {
-            bucket.vertices.clear();
+        for bucket in &mut self.buckets {
+            bucket.quads.clear();
         }
     }
 
     /// Merge prepared lines in chart order, retaining the original order
-    /// inside each (note kind, texture) bucket and its draw-call boundaries.
+    /// inside each (note kind, texture) bucket.
     pub(crate) fn append(&mut self, other: &Self) {
-        for bucket in &other.0 {
-            if !bucket.vertices.is_empty() {
-                self.bucket_mut(bucket.key, bucket.texture)
-                    .extend_from_slice(&bucket.vertices);
+        for bucket in &other.buckets {
+            if !bucket.quads.is_empty() {
+                self.bucket_mut(bucket.key, bucket.texture).append(&bucket.quads);
             }
         }
     }
 
     pub fn draw_all(&mut self) {
-        static INDICES: once_cell::sync::Lazy<Vec<u16>> = once_cell::sync::Lazy::new(|| {
-            (0..MAX_SIZE as u16)
-                .flat_map(|quad| {
-                    let i = quad * 4;
-                    [i, i + 1, i + 2, i, i + 2, i + 3]
-                })
-                .collect()
-        });
         let mut gl = unsafe { get_internal_gl() };
+        gl.quad_gl.draw_mode(DrawMode::Triangles);
+        if gl.draw_textured_quads(self.buckets.iter().map(|bucket| (bucket.texture, &bucket.quads))) {
+            self.clear();
+            return;
+        }
+
         gl.flush();
-        let gl = gl.quad_gl;
-        gl.draw_mode(DrawMode::Triangles);
-        for bucket in &mut self.0 {
-            if bucket.vertices.is_empty() {
+        for bucket in &self.buckets {
+            if bucket.quads.is_empty() {
                 continue;
             }
-            // miniquad's texture IDs identify the active backend's resources;
-            // no OpenGL calls are made when rebuilding this handle.
-            gl.texture(Some(&Texture2D::from_miniquad_texture(bucket.texture)));
-            for chunk in bucket.vertices.chunks(MAX_SIZE * 4) {
-                gl.geometry(chunk, &INDICES[..chunk.len() / 4 * 6]);
+            gl.quad_gl.texture(Some(&Texture2D::from_miniquad_texture(bucket.texture)));
+            for start in (0..bucket.quads.len()).step_by(MAX_SIZE) {
+                self.expanded
+                    .extend((start..(start + MAX_SIZE).min(bucket.quads.len())).flat_map(|index| quad_vertices(&bucket.quads, index)));
+                gl.quad_gl.geometry_standard_quads(&self.expanded);
+                self.expanded.clear();
             }
-            bucket.vertices.clear();
         }
+        self.clear();
     }
 }
 
@@ -579,9 +545,6 @@ impl Resource {
 
         let no_effect = config.disable_effect || has_no_effect;
 
-        // UI tessellation shares these buffers with the note renderer. Keep
-        // macroquad's normal capacity; MAX_SIZE only limits NoteBuffer chunks.
-        macroquad::window::gl_set_drawcall_buffer_capacity(10_000, 5_000);
         Ok(Self {
             config,
             info,
@@ -621,7 +584,7 @@ impl Resource {
             chart_target: None,
             no_effect,
 
-            note_buffer: RefCell::new(NoteBuffer::default()),
+            note_buffer: RefCell::default(),
 
             model_stack: vec![Matrix::identity()],
         })

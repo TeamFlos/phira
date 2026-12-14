@@ -870,7 +870,7 @@ impl Scene for GameScene {
         self.offset_analysis
             .update(&self.chart, &self.res, self.info_offset, tm.real_time() as f32);
 
-        self.res.audio.recover_if_needed()?;
+        crate::ext::recover_audio_if_needed(&mut self.res.audio)?;
         if matches!(self.state, State::Playing) {
             tm.update(self.music.position());
         }
@@ -1214,7 +1214,12 @@ impl Scene for GameScene {
             self.gl.quad_gl.viewport(None);
             set_camera(&Camera2D {
                 zoom: vec2(1., -screen_aspect()),
-                render_target: self.res.chart_target.as_ref().map(|it| it.output()).or_else(|| self.res.camera.render_target.clone()),
+                render_target: self
+                    .res
+                    .chart_target
+                    .as_ref()
+                    .map(|it| it.output())
+                    .or_else(|| self.res.camera.render_target.clone()),
                 ..Default::default()
             });
             self.tweak_offset(ui, Self::interactive(&self.res, &self.state));
@@ -1244,6 +1249,8 @@ impl Scene for GameScene {
                     viewport: Some(ui.viewport),
                     ..Default::default()
                 });
+                let previous_pipeline = self.gl.quad_gl.get_pipeline();
+                self.gl.quad_gl.use_opaque_triangles_pipeline();
                 draw_texture_ex(
                     &target.output().texture,
                     -1.,
@@ -1254,6 +1261,7 @@ impl Scene for GameScene {
                         ..Default::default()
                     },
                 );
+                self.gl.quad_gl.pipeline(previous_pipeline);
                 pop_camera_state();
             }
         }
