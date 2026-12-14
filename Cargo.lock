@@ -2727,6 +2727,7 @@ dependencies = [
 [[package]]
 name = "macroquad"
 version = "0.4.16"
+source = "git+https://github.com/Winamin/macroquad#8581b73e0195cd1208605ce971115bd95fee6168"
 dependencies = [
  "fontdue",
  "glam 0.27.0",
@@ -2739,6 +2740,7 @@ dependencies = [
 [[package]]
 name = "macroquad_macro"
 version = "0.1.8"
+source = "git+https://github.com/Winamin/macroquad#8581b73e0195cd1208605ce971115bd95fee6168"
 
 [[package]]
 name = "malloc_buf"
@@ -2816,6 +2818,7 @@ checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 [[package]]
 name = "miniquad"
 version = "0.4.10"
+source = "git+https://github.com/Winamin/miniquad#bcfea55d6f7f1f25bd4ecd2550125aafc3f32922"
 dependencies = [
  "ash",
  "ash-window",
