@@ -96,6 +96,99 @@ extern "C" {
     fn on_game_start();
 }
 
+#[cfg(target_os = "android")]
+fn set_rotation_locked(locked: bool) {
+    use std::sync::atomic::{AtomicI32, AtomicU8, Ordering::Relaxed};
+
+    // android.content.pm.ActivityInfo
+    const SCREEN_ORIENTATION_UNSPECIFIED: jni::sys::jint = -1;
+    const SCREEN_ORIENTATION_LOCKED: jni::sys::jint = 14;
+
+    // 0 = never applied, 1 = free, 2 = locked.
+    static APPLIED: AtomicU8 = AtomicU8::new(0);
+    // The shell's own requested orientation, saved before locking so unlocking can restore it.
+    static SHELL_ORIENTATION: AtomicI32 = AtomicI32::new(i32::MIN);
+
+    let state = if locked { 2 } else { 1 };
+    let prev = APPLIED.load(Relaxed);
+    if prev == state {
+        return;
+    }
+
+    unsafe {
+        let env = miniquad::native::attach_jni_env();
+        let ctx = ndk_context::android_context().context();
+        let class = (**env).GetObjectClass.unwrap()(env, ctx as _);
+        let set_method = (**env).GetMethodID.unwrap()(env, class, c"setRequestedOrientation".as_ptr() as _, c"(I)V".as_ptr() as _);
+        if set_method.is_null() {
+            warn!("cannot set the rotation: Activity.setRequestedOrientation not found");
+        } else {
+            let target = if locked {
+                // Re-read the shell value on every lock; never store our own lock value, which
+                // means "keep the current orientation" and must not leak into the free state.
+                let get_method = (**env).GetMethodID.unwrap()(env, class, c"getRequestedOrientation".as_ptr() as _, c"()I".as_ptr() as _);
+                if !get_method.is_null() {
+                    let current = (**env).CallIntMethod.unwrap()(env, ctx as _, get_method);
+                    if current != SCREEN_ORIENTATION_LOCKED {
+                        SHELL_ORIENTATION.store(current, Relaxed);
+                    }
+                }
+                Some(SCREEN_ORIENTATION_LOCKED)
+            } else {
+                let shell = SHELL_ORIENTATION.load(Relaxed);
+                if shell != i32::MIN {
+                    Some(shell)
+                } else if prev == 2 {
+                    // Locked without knowing the shell value: release to the system rather than
+                    // leaving the rotation pinned for the rest of the process.
+                    warn!("shell orientation unknown, releasing the rotation to the system");
+                    Some(SCREEN_ORIENTATION_UNSPECIFIED)
+                } else {
+                    None
+                }
+            };
+            if let Some(orientation) = target {
+                (**env).CallVoidMethod.unwrap()(env, ctx as _, set_method, orientation);
+            }
+            APPLIED.store(state, Relaxed);
+        }
+        (**env).DeleteLocalRef.unwrap()(env, class as _);
+    }
+}
+
+#[cfg(target_env = "ohos")]
+fn set_rotation_locked(locked: bool) {
+    // Last state handed to the platform: 0 = never applied, 1 = free, 2 = locked.
+    static APPLIED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+    let state = if locked { 2 } else { 1 };
+    if APPLIED.swap(state, std::sync::atomic::Ordering::Relaxed) == state {
+        return;
+    }
+
+    // HarmonyOS exposes no NDK API to set the window orientation; only the ArkTS
+    // host shell can (window.setPreferredOrientation). Mirror `set_interceptor_state`
+    // and ask the shell over the same callback channel. The shell maps:
+    //   locked  -> Orientation.LANDSCAPE_LOCKED  (freeze the current landscape)
+    //   unlocked -> restore the manifest value (AUTO_ROTATION_LANDSCAPE) so the
+    //               surface can rotate again between charts.
+    miniquad::native::call_request_callback(format!(
+        r#"{{"action":"rotation_lock","state":{}}}"#,
+        locked
+    ));
+}
+
+// TODO: implement on iOS
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
+fn set_rotation_locked(_locked: bool) {}
+
+/// Pins the rotation — and, on OHOS, the system gestures — while a chart is on screen.
+fn set_chart_running(running: bool) {
+    set_rotation_locked(running);
+    #[cfg(target_env = "ohos")]
+    miniquad::native::set_interceptor_state(running);
+}
+
 #[derive(PartialEq, Eq)]
 pub enum GameMode {
     Normal,
@@ -410,8 +503,7 @@ impl GameScene {
                     self.music.pause()?;
                 }
                 tm.pause();
-                #[cfg(target_env = "ohos")]
-                miniquad::native::set_interceptor_state(false);
+                set_chart_running(false);
             }
         }
         ui.alpha(res.alpha, |ui| {
@@ -622,16 +714,14 @@ impl GameScene {
                 match clicked {
                     Some(-1) => {
                         self.should_exit = true;
-                        #[cfg(target_env = "ohos")]
-                        miniquad::native::set_interceptor_state(false);
+                        set_chart_running(false);
                     }
                     Some(0) => {
                         reset!(self, res, tm);
                         if self.mode == GameMode::Exercise {
                             self.judge.advance_to(&mut self.chart, self.exercise_range.start);
                         }
-                        #[cfg(target_env = "ohos")]
-                        miniquad::native::set_interceptor_state(true);
+                        set_chart_running(true);
                     }
                     Some(1) => {
                         if self.mode == GameMode::Exercise && (tm.now() > self.exercise_range.end || tm.now() < self.exercise_range.start) {
@@ -653,8 +743,7 @@ impl GameScene {
                         tm.resume();
                         tm.seek_to(now - 3.);
                         self.pause_rewind = Some(tm.now() - 0.2);
-                        #[cfg(target_env = "ohos")]
-                        miniquad::native::set_interceptor_state(true);
+                        set_chart_running(true);
                     }
                     _ => {}
                 }
@@ -834,8 +923,7 @@ impl Scene for GameScene {
     fn enter(&mut self, tm: &mut TimeManager, target: Option<RenderTarget>) -> Result<()> {
         #[cfg(target_arch = "wasm32")]
         on_game_start();
-        #[cfg(target_env = "ohos")]
-        miniquad::native::set_interceptor_state(true);
+        set_chart_running(true);
         self.music = Self::new_music(&mut self.res)?;
         self.res.camera.render_target = target;
         tm.speed = self.res.config.speed as _;
@@ -852,8 +940,8 @@ impl Scene for GameScene {
             self.music.pause()?;
             tm.pause();
         }
-        #[cfg(target_env = "ohos")]
-        miniquad::native::set_interceptor_state(false);
+        // `update` is not called while the app is paused, so release the lock here.
+        set_chart_running(false);
         Ok(())
     }
 
@@ -861,6 +949,8 @@ impl Scene for GameScene {
         if !matches!(self.state, State::Playing) {
             tm.resume();
         }
+        // A backgrounded game stays paused on purpose, so follow the game state, not the resume event.
+        set_chart_running(!tm.paused() && !matches!(self.state, State::Ending));
         Ok(())
     }
 
@@ -879,8 +969,7 @@ impl Scene for GameScene {
             tm.seek_to(self.exercise_range.start);
             tm.pause();
             self.music.pause()?;
-            #[cfg(target_env = "ohos")]
-            miniquad::native::set_interceptor_state(false);
+            set_chart_running(false);
         }
         let offset = self.offset();
         let time = tm.now();
@@ -898,6 +987,7 @@ impl Scene for GameScene {
                     self.last_update_time = tm.real_time();
                     if self.first_in && self.mode == GameMode::Exercise {
                         tm.pause();
+                        set_chart_running(false);
                         self.first_in = false;
                     }
                     tm.now()
@@ -935,8 +1025,7 @@ impl Scene for GameScene {
             State::Playing => {
                 if time > self.res.track_length + WAIT_TIME {
                     self.state = State::Ending;
-                    #[cfg(target_env = "ohos")]
-                    miniquad::native::set_interceptor_state(false);
+                    set_chart_running(false);
                 }
                 time
             }
@@ -1045,8 +1134,7 @@ impl Scene for GameScene {
             }
             tm.pause();
             self.dead = true;
-            #[cfg(target_env = "ohos")]
-            miniquad::native::set_interceptor_state(false);
+            set_chart_running(false);
             show_message(tl!("game-over")).error();
         }
         self.res.judge_line_color.a *= self.res.alpha;
@@ -1057,12 +1145,14 @@ impl Scene for GameScene {
                 if matches!(self.state, State::Playing) {
                     self.music.play()?;
                     tm.resume();
+                    set_chart_running(true);
                 }
             } else if matches!(self.state, State::Playing | State::BeforeMusic) {
                 if !self.music.paused() {
                     self.music.pause()?;
                 }
                 tm.pause();
+                set_chart_running(false);
             }
         }
         if Self::interactive(res, &self.state) {
@@ -1285,5 +1375,11 @@ impl Scene for GameScene {
         } else {
             NextScene::None
         }
+    }
+}
+
+impl Drop for GameScene {
+    fn drop(&mut self) {
+        set_chart_running(false);
     }
 }
