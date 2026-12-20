@@ -1157,16 +1157,23 @@ impl Scene for GameScene {
         }
 
         let msaa = res.config.sample_count > 1;
+        let has_active_effect = !res.no_effect
+            && (self.chart.extra.effects.iter().any(|e| e.is_active())
+                || self.effects.iter().any(|e| e.is_active()));
+        let use_target = res.chart_target.is_some() && (msaa || has_active_effect);
 
-        let chart_onto = res
-            .chart_target
-            .as_ref()
-            .map(|it| if msaa { it.input() } else { it.output() })
-            .or(res.camera.render_target);
+        let chart_onto = if use_target {
+            res.chart_target
+                .as_ref()
+                .map(|it| if msaa { it.input() } else { it.output() })
+                .or(res.camera.render_target)
+        } else {
+            res.camera.render_target
+        };
         push_camera_state();
         set_camera(&Camera2D {
             zoom: vec2(1., -asp),
-            viewport: if res.chart_target.is_some() { None } else { Some(ui.viewport) },
+            viewport: if use_target { None } else { Some(ui.viewport) },
             render_target: chart_onto,
             ..Default::default()
         });
@@ -1174,7 +1181,7 @@ impl Scene for GameScene {
         draw_background(*res.background);
         pop_camera_state();
 
-        let chart_target_vp = if res.chart_target.is_some() {
+        let chart_target_vp = if use_target {
             let vp = res.camera.viewport.unwrap();
             Some((vp.0 - ui.viewport.0, vp.1 - ui.viewport.1, vp.2, vp.3))
         } else {
@@ -1188,12 +1195,14 @@ impl Scene for GameScene {
 
         self.chart.render(ui, res);
 
-        self.gl.quad_gl.render_pass(
+        self.gl.quad_gl.render_pass(if use_target {
             res.chart_target
                 .as_ref()
                 .map(|it| it.output().render_pass)
-                .or_else(|| res.camera.render_pass()),
-        );
+                .or_else(|| res.camera.render_pass())
+        } else {
+            res.camera.render_pass()
+        });
 
         self.bad_notes.retain(|dummy| dummy.render(res));
         let t = tm.real_time();
@@ -1209,14 +1218,18 @@ impl Scene for GameScene {
             self.gl.quad_gl.viewport(None);
             set_camera(&Camera2D {
                 zoom: vec2(1., -screen_aspect()),
-                render_target: self.res.chart_target.as_ref().map(|it| it.output()).or(self.res.camera.render_target),
+                render_target: if use_target {
+                    self.res.chart_target.as_ref().map(|it| it.output()).or(self.res.camera.render_target)
+                } else {
+                    self.res.camera.render_target
+                },
                 ..Default::default()
             });
             self.tweak_offset(ui, Self::interactive(&self.res, &self.state));
             pop_camera_state();
         }
 
-        if !self.res.no_effect && !self.effects.is_empty() {
+        if use_target && !self.res.no_effect && !self.effects.is_empty() {
             push_camera_state();
             set_camera(&Camera2D {
                 zoom: vec2(1., asp),
@@ -1227,7 +1240,7 @@ impl Scene for GameScene {
             }
             pop_camera_state();
         }
-        if msaa || !self.res.no_effect {
+        if use_target {
             // render the texture onto screen
             if let Some(target) = &self.res.chart_target {
                 self.gl.flush();

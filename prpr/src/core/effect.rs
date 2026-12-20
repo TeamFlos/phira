@@ -152,6 +152,11 @@ impl Effect {
         }
     }
 
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.time_range.contains(&self.t)
+    }
+
     pub fn render(&self, res: &mut Resource) {
         if !self.time_range.contains(&self.t) {
             return;
@@ -173,6 +178,9 @@ impl Effect {
         let screen_dim = vec2(tex.width(), tex.height());
         self.material.set_uniform("screenSize", screen_dim);
         gl.quad_gl.render_pass(Some(target.output().render_pass));
+        if self.global {
+            clear_background(BLACK);
+        }
 
         let vp = get_viewport();
         self.material.set_uniform("UVScale", vec2(vp.2 as _, vp.3 as _) / screen_dim);
