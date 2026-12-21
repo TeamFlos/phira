@@ -69,11 +69,13 @@ pub struct OffsetPage {
     tap_rect: Rect,
     tap_calibration: Option<TapCalibration>,
 
-    touch: Option<(f32, f32)>,
+    tap_markers: Vec<(f32, f32)>,
 }
 
 impl OffsetPage {
     const FADE_TIME: f32 = 0.8;
+    const TAP_FADE_IN_TIME: f32 = 0.12;
+    const TAP_SPREAD_TIME: f32 = 0.24;
 
     pub async fn new() -> Result<Self> {
         let mut audio = create_audio_manger(&get_data().config)?;
@@ -113,7 +115,7 @@ impl OffsetPage {
             tap_rect: Rect::default(),
             tap_calibration: None,
 
-            touch: None,
+            tap_markers: Vec::new(),
         })
     }
 }
@@ -134,6 +136,7 @@ impl Page for OffsetPage {
 
     fn enter(&mut self, _s: &mut SharedState) -> Result<()> {
         self.tap_calibration = None;
+        self.tap_markers.clear();
         self.cali.seek_to(0.)?;
         self.cali.play()?;
         self.tm.reset();
@@ -182,7 +185,7 @@ impl Page for OffsetPage {
             let music_time = self.tm.now() - delay;
             let visual_offset = if self.tap_calibration.is_some() { 0. } else { config.offset as f64 };
             let phase = (music_time - visual_offset).rem_euclid(CALIBRATION_PERIOD) - CALIBRATION_BEAT;
-            self.touch = Some((t, phase as f32));
+            self.tap_markers.push((t, phase as f32));
             if let Some(calibration) = &mut self.tap_calibration {
                 if let Some(offset) = calibration.record(music_time, self.tm.real_time() - delay) {
                     // Use whole milliseconds, matching the displayed value.
@@ -255,19 +258,20 @@ impl Page for OffsetPage {
                 self.cali_last = false;
             }
 
-            if let Some((time, phase)) = &self.touch {
-                let p = (ot - time) / Self::FADE_TIME;
-                if p > 1. {
-                    self.touch = None;
-                } else {
-                    let p = p.max(0.);
-                    let c = Color {
-                        a: (if p <= 0.5 { 1. } else { (1. - p) * 2. }) * self.color.a,
-                        ..self.color
-                    };
-                    let pos = ct.1 + phase * 0.6;
-                    ui.fill_rect(Rect::new(ct.0 - hw, pos - hh, hw * 2., hh * 2.), c);
-                }
+            self.tap_markers.retain(|(time, _)| ot - time < Self::FADE_TIME);
+            let reduced_motion = get_data().prefer_reduced_motion;
+            for &(time, phase) in &self.tap_markers {
+                let elapsed = (ot - time).max(0.);
+                let fade_in = (elapsed / Self::TAP_FADE_IN_TIME).min(1.);
+                let fade_out = ((Self::FADE_TIME - elapsed) / (Self::FADE_TIME / 2.)).min(1.);
+                let spread = (elapsed / Self::TAP_SPREAD_TIME).min(1.);
+                let half_width = if reduced_motion { hw } else { hw * (1. - (1. - spread).powi(3)) };
+                let c = Color {
+                    a: fade_in * fade_out * self.color.a,
+                    ..self.color
+                };
+                let pos = ct.1 + phase * 0.6;
+                ui.fill_rect(Rect::new(ct.0 - half_width, pos - hh, half_width * 2., hh * 2.), c);
             }
 
             let offset = config.offset * 1000.;
