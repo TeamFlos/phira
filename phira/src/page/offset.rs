@@ -169,6 +169,7 @@ impl Page for OffsetPage {
             return Ok(true);
         }
         if self.tap_btn.touch(touch, t) {
+            self.tap_markers.clear();
             self.tap_calibration = if self.tap_calibration.is_some() {
                 None
             } else {
@@ -185,6 +186,9 @@ impl Page for OffsetPage {
             let music_time = self.tm.now() - delay;
             let visual_offset = if self.tap_calibration.is_some() { 0. } else { config.offset as f64 };
             let phase = (music_time - visual_offset).rem_euclid(CALIBRATION_PERIOD) - CALIBRATION_BEAT;
+            if self.tap_calibration.is_some() {
+                self.tap_markers.clear();
+            }
             self.tap_markers.push((t, phase as f32));
             if let Some(calibration) = &mut self.tap_calibration {
                 if let Some(offset) = calibration.record(music_time, self.tm.real_time() - delay) {
