@@ -13,6 +13,7 @@ use crate::{
 };
 use ::rand::{seq::SliceRandom, thread_rng};
 use anyhow::{Context, Result};
+use image::RgbImage;
 use macroquad::prelude::*;
 use regex::Regex;
 use std::sync::{atomic::Ordering, Arc};
@@ -20,6 +21,7 @@ use tracing::warn;
 
 const BEFORE_TIME: f32 = 1.;
 const FADE_IN_TIME: f32 = 0.6;
+const BLUR_SIGMA: f32 = 50.;
 
 pub type UploadFn = Arc<dyn Fn(Vec<u8>) -> Task<Result<RecordUpdateState>>>;
 pub type UpdateFn = Box<dyn FnMut(f64, &mut Resource, &mut Judge)>;
@@ -39,6 +41,22 @@ fn wait_time() -> f32 {
     } else {
         0.4
     }
+}
+
+fn blur_illustration(image: &RgbImage) -> Vec<u8> {
+    let (w, h) = image.dimensions();
+    let mut pixels: Vec<[u8; 3]> = image.pixels().map(|it| it.0).collect();
+    // fastblur miscalculates the horizontal pass (and overflows in debug builds) if its radius, which is
+    // at most `sigma + 1`, exceeds the width
+    let sigma_x = BLUR_SIGMA.min(w as f32 - 1.);
+    fastblur::gaussian_blur_asymmetric(&mut pixels, w as _, h as _, sigma_x, BLUR_SIGMA);
+
+    let mut blurred = Vec::with_capacity(pixels.len() * 4);
+    for pixel in &pixels {
+        blurred.extend_from_slice(pixel);
+        blurred.push(255);
+    }
+    blurred
 }
 
 pub struct BasicPlayer {
@@ -66,18 +84,10 @@ impl LoadingScene {
     pub async fn load(fs: &mut dyn FileSystem, path: &str) -> Result<(SafeTexture, SafeTexture, Color)> {
         let image = image::load_from_memory(&fs.load_file(path).await?).context("Failed to decode image")?;
         let (w, h) = (image.width(), image.height());
-        let size = w as usize * h as usize;
 
-        let mut blurred_rgb = image.to_rgb8();
-        let color = color_thief::get_palette(&blurred_rgb, color_thief::ColorFormat::Rgb, 10, 2)?[0];
-        let mut vec = unsafe { Vec::from_raw_parts(std::mem::transmute::<*mut u8, *mut [u8; 3]>(blurred_rgb.as_mut_ptr()), size, size) };
-        fastblur::gaussian_blur(&mut vec, w as _, h as _, 50.);
-        std::mem::forget(vec);
-        let mut blurred = Vec::with_capacity(size * 4);
-        for input in blurred_rgb.chunks_exact(3) {
-            blurred.extend_from_slice(input);
-            blurred.push(255);
-        }
+        let rgb = image.to_rgb8();
+        let color = color_thief::get_palette(&rgb, color_thief::ColorFormat::Rgb, 10, 2)?[0];
+        let blurred = blur_illustration(&rgb);
         Ok((
             Texture2D::from_rgba8(w as _, h as _, &image.into_rgba8()).into(),
             Texture2D::from_image(&Image {
@@ -311,5 +321,19 @@ impl Scene for LoadingScene {
             }
         }
         NextScene::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blur_illustration;
+    use image::{Rgb, RgbImage};
+
+    #[test]
+    fn blurs_illustrations_smaller_than_the_blur_radius() {
+        for (w, h) in [(1, 100), (30, 100), (100, 30), (20, 30), (30, 20), (1, 1), (100, 100)] {
+            let blurred = blur_illustration(&RgbImage::from_pixel(w, h, Rgb([200, 40, 40])));
+            assert_eq!(blurred, [200, 40, 40, 255].repeat((w * h) as usize), "{w}x{h}");
+        }
     }
 }
