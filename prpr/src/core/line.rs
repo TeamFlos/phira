@@ -79,7 +79,17 @@ pub enum JudgeLineKind {
     Texture(SafeTexture, String),
     TextureGif(Anim<f32>, GifFrames, String),
     Text(Anim<String>),
-    Paint(Anim<f32>, RefCell<(Option<RenderPass>, bool)>),
+    Paint(Anim<f32>, RefCell<(Option<RenderTarget>, bool)>),
+}
+
+impl Drop for JudgeLineKind {
+    fn drop(&mut self) {
+        if let Self::Paint(_, state) = self {
+            if let Some(target) = state.get_mut().0.take() {
+                target.delete();
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -305,12 +315,26 @@ impl JudgeLine {
                         });
                     }
                     JudgeLineKind::Paint(anim, state) => {
+                        let size = anim.now();
+                        if size <= 0. && !state.borrow().1 {
+                            return;
+                        }
                         let mut color = color.unwrap_or(WHITE);
                         color.a = alpha.max(0.0) * 2.55;
                         let mut gl = unsafe { get_internal_gl() };
                         let mut guard = state.borrow_mut();
                         let vp = get_viewport();
-                        let pass = *guard.0.get_or_insert_with(|| {
+                        let needs_resize = guard
+                            .0
+                            .as_ref()
+                            .is_some_and(|target| target.texture.width() as u32 != vp.2 as u32 || target.texture.height() as u32 != vp.3 as u32);
+                        if needs_resize {
+                            if let Some(target) = guard.0.take() {
+                                target.delete();
+                            }
+                            guard.1 = false;
+                        }
+                        let target = *guard.0.get_or_insert_with(|| {
                             let ctx = &mut gl.quad_context;
                             let tex = Texture::new_render_texture(
                                 ctx,
@@ -322,13 +346,15 @@ impl JudgeLine {
                                     wrap: TextureWrap::Clamp,
                                 },
                             );
-                            RenderPass::new(ctx, tex, None)
+                            RenderTarget {
+                                texture: Texture2D::from_miniquad_texture(tex),
+                                render_pass: RenderPass::new(ctx, tex, None),
+                            }
                         });
                         gl.flush();
                         let old_pass = gl.quad_gl.get_active_render_pass();
-                        gl.quad_gl.render_pass(Some(pass));
+                        gl.quad_gl.render_pass(Some(target.render_pass));
                         gl.quad_gl.viewport(None);
-                        let size = anim.now();
                         if size <= 0. {
                             if guard.1 {
                                 clear_background(Color::default());
@@ -347,11 +373,9 @@ impl JudgeLine {
             if let JudgeLineKind::Paint(_, state) = &self.kind {
                 let guard = state.borrow_mut();
                 if guard.1 {
-                    let ctx = unsafe { get_internal_gl() }.quad_context;
-                    let tex = guard.0.as_ref().unwrap().texture(ctx);
                     let top = 1. / res.aspect_ratio;
                     draw_texture_ex(
-                        Texture2D::from_miniquad_texture(tex),
+                        guard.0.as_ref().unwrap().texture,
                         -1.,
                         -top,
                         WHITE,
