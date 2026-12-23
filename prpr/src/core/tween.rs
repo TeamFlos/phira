@@ -605,7 +605,9 @@ impl Tweenable for String {
             Self::tween(y, &x, 1. - t)
         } else if x.is_empty() {
             let chars = y.chars().collect::<Vec<_>>();
-            chars[..(t * chars.len() as f32).round() as usize].iter().collect()
+            // t may exceed 1 with overshooting tweens (e.g. Back, Bezier)
+            let take_num = ((t * chars.len() as f32).round() as usize).min(chars.len());
+            chars[..take_num].iter().collect()
         } else {
             let x_len = x.chars().count();
             let y_len = y.chars().count();
@@ -633,5 +635,45 @@ impl Tweenable for String {
 impl Tweenable for Rect {
     fn tween(x: &Self, y: &Self, t: f32) -> Self {
         Self::new(f32::tween(&x.x, &y.x, t), f32::tween(&x.y, &y.y, t), f32::tween(&x.w, &y.w, t), f32::tween(&x.h, &y.h, t))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Anim, Keyframe};
+
+    fn tween(x: &str, y: &str, t: f32) -> String {
+        String::tween(&x.to_owned(), &y.to_owned(), t)
+    }
+
+    #[test]
+    fn string_tween_from_or_to_empty() {
+        for (t, expected) in [(-0.2, ""), (0., ""), (0.5, "若一"), (1., "若一切都"), (1.2, "若一切都")] {
+            assert_eq!(tween("", "若一切都", t), expected, "t = {t}");
+            assert_eq!(tween("若一切都", "", 1. - t), expected, "t = {t}");
+        }
+    }
+
+    #[test]
+    fn string_tween_with_common_prefix() {
+        for (t, expected) in [(-0.2, "ab"), (0., "ab"), (0.5, "abc"), (1., "abcd"), (1.2, "abcd")] {
+            assert_eq!(tween("ab", "abcd", t), expected, "t = {t}");
+            assert_eq!(tween("abcd", "ab", 1. - t), expected, "t = {t}");
+        }
+    }
+
+    #[test]
+    fn string_anim_with_overshooting_bezier() {
+        for (start, end) in [("", "0123456789"), ("0123456789", "")] {
+            let mut anim = Anim::new(vec![Keyframe::new(0., start.to_owned(), 0), Keyframe::new(1., end.to_owned(), 0)]);
+            // goes below 0 first, then above 1
+            anim.keyframes[0].tween = Rc::new(BezierTween::new((0.3, -1.), (0.7, 2.)));
+            for i in 0..=100 {
+                anim.set_time(i as f64 / 100.);
+                assert!("0123456789".starts_with(&anim.now()));
+            }
+            assert_eq!(anim.now(), end);
+        }
     }
 }
