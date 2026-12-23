@@ -102,12 +102,9 @@ pub fn demux_audio(file: impl AsRef<str>) -> Result<Option<AudioClip>> {
                 };
 
                 frames.resize(end + out_samples as usize, Frame::default());
-                let out_samples = swr.convert(
-                    in_frame.raw_data(),
-                    in_frame.number_of_samples(),
-                    unsafe { frames.as_mut_ptr().add(end) as *mut _ },
-                    out_samples as _,
-                )?;
+                let out_samples = unsafe {
+                    swr.convert(in_frame.raw_data(), in_frame.number_of_samples(), frames.as_mut_ptr().add(end) as *mut _, out_samples as _)?
+                };
                 frames.truncate(end + out_samples);
             }
         }
