@@ -658,7 +658,7 @@ async fn parse_judge_line(
     ) -> Result<AnimFloat> {
         let anis: Vec<_> = event_layers
             .iter()
-            .filter_map(|it| get(it).as_ref().map(|es| parse_events(r, es, None, bezier_map)))
+            .filter_map(|it| get(it).as_ref().filter(|events| !events.isEmpty()).map(|es| parse_events(r, es, None, bezier_map)))
             .collect::<Result<_>>()
             .with_context(|| ptl!("type-events-parse-failed", "type" => desc))?;
         let mut res = AnimFloat::chain(anis);
