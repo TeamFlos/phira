@@ -1,6 +1,4 @@
-use crate::{
-    AVCodecContext, AVFormatContext, AVFrame, AVPacket, AVPixelFormat, AVRational, AVStreamRef, Error, Result, SwsContext, VideoStreamFormat,
-};
+use crate::{AVCodecContext, AVFormatContext, AVFrame, AVPacket, AVPixelFormat, AVRational, Error, Result, SwsContext, VideoStreamFormat};
 use std::{
     sync::{Arc, Condvar, Mutex},
     thread::JoinHandle,
@@ -9,7 +7,9 @@ use tracing::error;
 
 pub struct Video {
     stream_format: VideoStreamFormat,
-    video_stream: AVStreamRef,
+    frame_rate: AVRational,
+    time_base: AVRational,
+    duration: f64,
 
     position: Arc<(Mutex<i64>, Condvar)>,
     frame: Arc<Mutex<(AVFrame, i64)>>,
@@ -23,7 +23,9 @@ impl Video {
         format_ctx.find_stream_info()?;
 
         let video_stream = format_ctx.streams().into_iter().find(|it| it.is_video()).ok_or(Error::NoVideoStream)?;
-        let time_base = video_stream.time_base().to_f64();
+        let frame_rate = video_stream.frame_rate();
+        let time_base = video_stream.time_base();
+        let duration = video_stream.duration() as f64 * time_base.to_f64();
 
         let decoder = video_stream.find_decoder()?;
         let mut codec_ctx = AVCodecContext::new(decoder, video_stream.codec_params(), Some(pix_fmt))?;
@@ -52,6 +54,7 @@ impl Video {
         let decode_thread = std::thread::spawn({
             let position = position.clone();
             let frame = frame.clone();
+            let time_base = time_base.to_f64();
 
             move || {
                 let mut run = || -> Result<()> {
@@ -128,7 +131,9 @@ impl Video {
 
         Ok(Self {
             stream_format,
-            video_stream,
+            frame_rate,
+            time_base,
+            duration,
 
             frame,
             position,
@@ -141,15 +146,15 @@ impl Video {
     }
 
     pub fn frame_rate(&self) -> AVRational {
-        self.video_stream.frame_rate()
+        self.frame_rate
     }
 
     pub fn time_base(&self) -> AVRational {
-        self.video_stream.time_base()
+        self.time_base
     }
 
     pub fn duration(&self) -> f64 {
-        self.video_stream.duration() as f64 * self.time_base().to_f64()
+        self.duration
     }
 
     pub fn elapsed_to_timestamp(&self, elapsed: f64) -> i64 {
@@ -175,5 +180,36 @@ impl Drop for Video {
         if let Some(handle) = self.decode_thread.take() {
             handle.join().unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Video;
+    use crate::AVPixelFormat;
+    use std::{thread, time::Duration};
+
+    // One gray 16x16 frame
+    const H264: &[u8] = &[
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x10, 0x0a, 0xac, 0xbb, 0xd8, 0x08, 0x80, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x19, 0x02, 0x00,
+        0x00, 0x00, 0x01, 0x68, 0xee, 0x0f, 0x2c, 0x8b, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x04, 0xbf, 0xfe, 0xf7, 0xad, 0xdf, 0x81, 0x36, 0x83,
+    ];
+
+    #[test]
+    fn stream_info_outlives_the_decode_thread() {
+        let path = std::env::temp_dir().join(format!("prpr-avc-{}.h264", std::process::id()));
+        std::fs::write(&path, H264).unwrap();
+        let video = Video::open(path.to_str().unwrap(), AVPixelFormat::YUV420P).unwrap();
+
+        let info = || format!("{} {} {}", video.frame_rate(), video.time_base(), video.duration());
+        let expected = info();
+        video.seek(i64::MAX);
+        while !video.decode_thread.as_ref().unwrap().is_finished() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(info(), expected);
+
+        drop(video);
+        let _ = std::fs::remove_file(&path);
     }
 }
