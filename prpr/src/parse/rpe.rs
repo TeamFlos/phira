@@ -446,7 +446,7 @@ fn parse_speed_events_legacy(r: &mut BpmList, rpe: &[RPEEventLayer], max_time: f
         let end_time = *pts[i + 1];
         sani.set_time(now_time);
         let speed = sani.now();
-        sani.set_time(end_time - 1e-4);
+        sani.set_time((end_time - 1e-4).max(now_time));
         let end_speed = sani.now();
         if speed.signum() * end_speed.signum() < 0. {
             pts.push(f64::tween(&now_time, &end_time, speed / (speed - end_speed)).not_nan());
@@ -463,7 +463,7 @@ fn parse_speed_events_legacy(r: &mut BpmList, rpe: &[RPEEventLayer], max_time: f
         let speed = sani.now();
         // this can affect a lot! do not use end_time...
         // using end_time causes Hold tween (x |-> 0) to be recognized as Linear tween (x |-> x)
-        sani.set_time(end_time - 1e-4);
+        sani.set_time((end_time - 1e-4).max(now_time));
         let end_speed = sani.now();
         kfs.push(if (speed - end_speed).abs() < EPS as f32 {
             Keyframe::new(now_time, height as f32, 2)
@@ -936,4 +936,35 @@ pub async fn lint(source: &str) -> Result<ParseWarnings> {
         has_new_speed_events,
         has_attach_ui,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_speed_events_legacy, BpmList, RPEEventLayer, SPEED_RATIO};
+    use serde_json::json;
+
+    #[test]
+    fn legacy_speed_event_shorter_than_sampling_offset() {
+        let layer: RPEEventLayer = serde_json::from_value(json!({
+            "speedEvents": [
+                { "start": 1.0, "end": 1.0, "startTime": [0, 0, 1], "endTime": [1, 0, 1] },
+                { "start": -1.0, "end": -1.0, "startTime": [1, 1, 10001], "endTime": [1, 2, 10001] },
+            ],
+        }))
+        .unwrap();
+        let mut bpm_list = BpmList::new(vec![(0., 120.)]);
+        let start_time = bpm_list.time_beats(1. + 1. / 10001.);
+        let end_time = bpm_list.time_beats(1. + 2. / 10001.);
+        let mut height = parse_speed_events_legacy(&mut bpm_list, &[layer], 2.).unwrap();
+
+        height.set_time(start_time);
+        let start_height = height.now();
+        height.set_time(start_time.midpoint(end_time));
+        assert!(height.now().is_finite());
+        assert!((height.now() - start_height).abs() < 1e-3);
+
+        height.set_time(2.);
+        let expected = (start_time - (2. - start_time)) * SPEED_RATIO;
+        assert!((height.now() as f64 - expected).abs() < 1e-3);
+    }
 }
