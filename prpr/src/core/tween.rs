@@ -365,7 +365,11 @@ impl IntClampedTween {
 pub struct ClampedTween(pub TweenId, pub Range<f32>, pub Range<f32>);
 impl TweenFunction for ClampedTween {
     fn y(&self, x: f32) -> f32 {
-        (TWEEN_FUNCTIONS[self.0 as usize](f32::tween(&self.1.start, &self.1.end, x)) - self.2.start) / (self.2.end - self.2.start)
+        let denom = self.2.end - self.2.start;
+        if !denom.is_finite() || denom.abs() < 1e-8 {
+            return x;
+        }
+        (TWEEN_FUNCTIONS[self.0 as usize](f32::tween(&self.1.start, &self.1.end, x)) - self.2.start) / denom
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -633,5 +637,18 @@ impl Tweenable for String {
 impl Tweenable for Rect {
     fn tween(x: &Self, y: &Self, t: f32) -> Self {
         Self::new(f32::tween(&x.x, &y.x, t), f32::tween(&x.y, &y.y, t), f32::tween(&x.w, &y.w, t), f32::tween(&x.h, &y.h, t))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamped_tween_with_equal_endpoints_stays_finite() {
+        // quadIn(-1.0) == quadIn(1.0) == 1.0 -> y_range has zero width.
+        let tween = ClampedTween::new(6, -1.0..1.0);
+        let y = tween.y(0.5);
+        assert!(y.is_finite(), "expected finite tween output, got {y}");
     }
 }

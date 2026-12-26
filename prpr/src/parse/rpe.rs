@@ -412,6 +412,15 @@ fn parse_speed_events(r: &mut BpmList, rpe: &[RPEEventLayer], bezier_map: &Bezie
     Ok(AnimFloat::chain(anis))
 }
 
+fn sample_before_end(now_time: f64, end_time: f64) -> f64 {
+    let t = (end_time - 1e-4).max(now_time + (end_time - now_time) * 0.9999);
+    if t < end_time {
+        t
+    } else {
+        now_time
+    }
+}
+
 fn parse_speed_events_legacy(r: &mut BpmList, rpe: &[RPEEventLayer], max_time: f64) -> Result<AnimFloat> {
     let rpe: Vec<_> = rpe.iter().filter_map(|it| it.speed_events.as_ref()).collect();
     if rpe.is_empty() {
@@ -446,7 +455,7 @@ fn parse_speed_events_legacy(r: &mut BpmList, rpe: &[RPEEventLayer], max_time: f
         let end_time = *pts[i + 1];
         sani.set_time(now_time);
         let speed = sani.now();
-        sani.set_time(end_time - 1e-4);
+        sani.set_time(sample_before_end(now_time, end_time));
         let end_speed = sani.now();
         if speed.signum() * end_speed.signum() < 0. {
             pts.push(f64::tween(&now_time, &end_time, speed / (speed - end_speed)).not_nan());
@@ -463,7 +472,7 @@ fn parse_speed_events_legacy(r: &mut BpmList, rpe: &[RPEEventLayer], max_time: f
         let speed = sani.now();
         // this can affect a lot! do not use end_time...
         // using end_time causes Hold tween (x |-> 0) to be recognized as Linear tween (x |-> x)
-        sani.set_time(end_time - 1e-4);
+        sani.set_time(sample_before_end(now_time, end_time));
         let end_speed = sani.now();
         kfs.push(if (speed - end_speed).abs() < EPS as f32 {
             Keyframe::new(now_time, height as f32, 2)
@@ -936,4 +945,82 @@ pub async fn lint(source: &str) -> Result<ParseWarnings> {
         has_new_speed_events,
         has_attach_ui,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn triple(a: i32, b: u32, c: u32) -> Triple {
+        serde_json::from_value(serde_json::json!([a, b, c])).unwrap()
+    }
+
+    fn speed_event(start: f32, end: f32, start_time: (i32, u32, u32), end_time: (i32, u32, u32)) -> RPEEvent {
+        RPEEvent {
+            easing_left: 0.,
+            easing_right: 1.,
+            bezier: 0,
+            bezier_points: [0.; 4],
+            easing_type: 1,
+            start,
+            end,
+            start_time: triple(start_time.0, start_time.1, start_time.2),
+            end_time: triple(end_time.0, end_time.1, end_time.2),
+        }
+    }
+
+    fn layer_with_speed(events: Vec<RPEEvent>) -> RPEEventLayer {
+        RPEEventLayer {
+            alpha_events: None,
+            move_x_events: None,
+            move_y_events: None,
+            rotate_events: None,
+            speed_events: Some(events),
+        }
+    }
+
+    #[test]
+    fn parse_speed_events_legacy_short_event_does_not_produce_nan() {
+        // Reproduces #891: a speed event shorter than 1e-4s whose start cancels
+        // or reverses the prior speed.
+        let mut bpm = BpmList::new(vec![(0.0, 120.0)]);
+        let layers = vec![
+            layer_with_speed(vec![speed_event(1.0, 1.0, (0, 0, 1), (4, 0, 1))]),
+            layer_with_speed(vec![speed_event(-1.0, -1.0, (1, 1, 10001), (1, 2, 10001))]),
+        ];
+        let mut height = parse_speed_events_legacy(&mut bpm, &layers, 4.0).unwrap();
+        let t0 = bpm.time(&triple(1, 1, 10001));
+        let t1 = bpm.time(&triple(1, 2, 10001));
+        let mid = (t0 + t1) / 2.0;
+
+        height.set_time(t0);
+        let h0 = height.now();
+        height.set_time(mid);
+        let h_mid = height.now();
+        height.set_time(t1);
+        let h1 = height.now();
+
+        assert!(h0.is_finite() && h_mid.is_finite() && h1.is_finite(), "got non-finite heights: {h0}, {h_mid}, {h1}");
+        // Combined speed during [t0, t1] is 1.0 + (-1.0) = 0.0, so height must not move.
+        assert!((h1 - h0).abs() < 1e-6, "expected flat height over zero-speed interval, got {h0} -> {h1}");
+    }
+
+    #[test]
+    fn parse_speed_events_legacy_short_reversal_does_not_produce_nan() {
+        // Single-layer speed flip from +1.0 to -1.0 over < 1e-4s previously sampled
+        // before now_time and created ClampedTween(quadIn, -1.0..1.0) -> NaN.
+        let mut bpm = BpmList::new(vec![(0.0, 120.0)]);
+        let layers = vec![layer_with_speed(vec![
+            speed_event(1.0, 1.0, (0, 0, 1), (1, 1, 10001)),
+            speed_event(-1.0, -1.0, (1, 1, 10001), (1, 2, 10001)),
+            speed_event(1.0, 1.0, (1, 2, 10001), (4, 0, 1)),
+        ])];
+        let mut height = parse_speed_events_legacy(&mut bpm, &layers, 4.0).unwrap();
+        let t0 = bpm.time(&triple(1, 1, 10001));
+        let t1 = bpm.time(&triple(1, 2, 10001));
+        height.set_time((t0 + t1) / 2.0);
+        let h_mid = height.now();
+        assert!(h_mid.is_finite(), "expected finite height, got {h_mid}");
+        let _ = h_mid.not_nan();
+    }
 }
