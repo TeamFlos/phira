@@ -106,17 +106,9 @@ fn draw_tex_pts(res: &Resource, texture: Texture2D, order: i8, p: [Point; 4], co
         Vertex::new(p[2].x, p[2].y, 0., sx + sw, sy + sh, color),
         Vertex::new(p[3].x, p[3].y, 0., sx     , sy + sh, color),
     ];
-    res.note_buffer.borrow_mut().push(
-        (
-            order,
-            match unsafe { get_internal_gl().quad_context.texture_raw_id(texture.raw_miniquad_id()) } {
-                miniquad::RawId::OpenGl(id) => id,
-                #[cfg(target_vendor = "apple")]
-                miniquad::RawId::Metal(_) => unreachable!("prpr requires OpenGL backend"),
-            },
-        ),
-        vertices,
-    );
+    res.note_buffer
+        .borrow_mut()
+        .push((order, crate::ext::gl_tex_id(texture.raw_miniquad_id())), vertices);
 }
 
 fn draw_center(res: &Resource, tex: Texture2D, order: i8, scale: f32, color: Color) {

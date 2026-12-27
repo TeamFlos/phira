@@ -324,11 +324,7 @@ impl TextPainter {
                         flushed = true;
                     }
                     use miniquad::gl::*;
-                    let gl_id = match get_internal_gl().quad_context.texture_raw_id(self.cache_texture.raw_miniquad_id()) {
-                        miniquad::RawId::OpenGl(id) => id,
-                        #[cfg(target_vendor = "apple")]
-                        miniquad::RawId::Metal(_) => unreachable!("prpr requires OpenGL backend"),
-                    };
+                    let gl_id = crate::ext::gl_tex_id(self.cache_texture.raw_miniquad_id());
                     glBindTexture(GL_TEXTURE_2D, gl_id);
                     self.data_buffer.clear();
                     self.data_buffer.reserve(tex_data.len() * 4);

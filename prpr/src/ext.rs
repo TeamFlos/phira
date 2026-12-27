@@ -113,6 +113,19 @@ impl Drop for SafeTextureInner {
 }
 
 pub struct SafeTexture(Arc<SafeTextureInner>);
+pub(crate) fn gl_tex_id(id: miniquad::TextureId) -> miniquad::gl::GLuint {
+    #[cfg(target_vendor = "apple")]
+    return match unsafe { get_internal_gl().quad_context.texture_raw_id(id) } {
+        miniquad::RawId::OpenGl(id) => id,
+        miniquad::RawId::Metal(_) => unreachable!("prpr requires OpenGL backend"),
+    };
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let miniquad::RawId::OpenGl(id) = unsafe { get_internal_gl().quad_context.texture_raw_id(id) };
+        id
+    }
+}
+
 impl SafeTexture {
     pub fn into_inner(self) -> Texture2D {
         let arc = self.0;
@@ -122,12 +135,7 @@ impl SafeTexture {
     }
 
     pub fn with_mipmap(self) -> Self {
-        let id = self.0 .0.raw_miniquad_id();
-        let gl_id = match unsafe { get_internal_gl().quad_context.texture_raw_id(id) } {
-            miniquad::RawId::OpenGl(id) => id,
-            #[cfg(target_vendor = "apple")]
-            miniquad::RawId::Metal(_) => unreachable!("prpr requires OpenGL backend"),
-        };
+        let gl_id = gl_tex_id(self.0 .0.raw_miniquad_id());
         unsafe {
             use miniquad::gl::*;
             glBindTexture(GL_TEXTURE_2D, gl_id);
@@ -138,12 +146,7 @@ impl SafeTexture {
     }
 
     pub fn with_filter(self, filter: GLenum) -> Self {
-        let id = self.0 .0.raw_miniquad_id();
-        let gl_id = match unsafe { get_internal_gl().quad_context.texture_raw_id(id) } {
-            miniquad::RawId::OpenGl(id) => id,
-            #[cfg(target_vendor = "apple")]
-            miniquad::RawId::Metal(_) => unreachable!("prpr requires OpenGL backend"),
-        };
+        let gl_id = gl_tex_id(self.0 .0.raw_miniquad_id());
         unsafe {
             use miniquad::gl::*;
             glBindTexture(GL_TEXTURE_2D, gl_id);
