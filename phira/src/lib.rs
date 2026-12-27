@@ -241,10 +241,8 @@ async fn the_main() -> Result<()> {
         rx
     };
 
-    unsafe { get_internal_gl() }
-        .quad_context
-        .display_mut()
-        .set_pause_resume_listener(on_pause_resume);
+    #[cfg(target_os = "ios")]
+    miniquad::window::set_pause_resume_listener(on_pause_resume);
     once_cell::sync::Lazy::force(&prpr::ext::BLACK_TEXTURE);
 
     let pgr_font = FontArc::try_from_vec(load_file("phigros.ttf").await?)?;
@@ -387,6 +385,7 @@ pub extern "C" fn quad_main() {
     cleanup_audio();
 }
 
+#[cfg(target_os = "ios")]
 fn on_pause_resume(pause: bool) {
     if let Some(tx) = MESSAGES_TX.lock().unwrap().as_mut() {
         let _ = tx.send(pause);
