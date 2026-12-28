@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     anim::Anim,
-    client::{client_flavor, recv_raw, send_raw, Character, Client, ErrorCode, SessionExpired, User, UserManager},
+    client::{client_flavor, client_locale, recv_raw, send_raw, Character, Client, ErrorCode, SessionExpired, User, UserManager},
     dir, get_data, get_data_mut,
     icons::Icons,
     login::Login,
@@ -27,7 +27,6 @@ use prpr::{
     task::Task,
     ui::{button_hit_large, clip_rounded_rect, ClipType, DRectButton, Dialog, FontArc, RectButton, Scroll, Ui},
 };
-use prpr_l10n::LANG_IDENTS;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use std::{
@@ -496,7 +495,7 @@ impl Page for HomePage {
         let current_user = Some(get_data().me.as_ref().map_or(-1, |it| it.id));
         self.char_scroll.update(t);
         if self.char_last_user_id != current_user {
-            let locale = get_data().language.clone().unwrap_or(LANG_IDENTS[0].to_string());
+            let locale = client_locale();
             self.char_last_user_id = current_user;
             if get_data().config.offline_mode || get_data().me.is_none() || get_data().tokens.is_none() {
                 self.char_fetch_task = None;

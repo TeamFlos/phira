@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
     echo "Usage: $0 <lang-id> <lang-name>"
@@ -23,8 +23,8 @@ fi
 
 # Create locale dirs and empty .ftl files
 for base in prpr phira; do
-    ref_dir="$SCRIPT_DIR/$base/locales/en-US"
-    new_dir="$SCRIPT_DIR/$base/locales/$LANG_ID"
+    ref_dir="$REPO_ROOT/$base/locales/en-US"
+    new_dir="$REPO_ROOT/$base/locales/$LANG_ID"
 
     if [[ -d "$new_dir" ]]; then
         echo "Warning: $new_dir already exists, skipping file creation"
@@ -38,7 +38,7 @@ for base in prpr phira; do
 done
 
 # Insert into prpr-l10n/src/lib.rs in sorted order
-LIB_RS="$SCRIPT_DIR/prpr-l10n/src/lib.rs"
+LIB_RS="$REPO_ROOT/prpr-l10n/src/lib.rs"
 
 # Check if already present
 if grep -qF "\"$LANG_ID\"" "$LIB_RS"; then
@@ -46,34 +46,43 @@ if grep -qF "\"$LANG_ID\"" "$LIB_RS"; then
     exit 0
 fi
 
-# Build the new entry line
-NEW_LINE="    \"$LANG_ID\": \"$LANG_NAME\","
+# Keep the picker in display order without sorting at runtime.
+python3 - "$LIB_RS" "$LANG_ID" "$LANG_NAME" <<'PYEOF'
+import json
+import re
+import sys
+import unicodedata
+from pathlib import Path
 
-# Find the langs! block and insert in sorted order using Python
-python3 - "$LIB_RS" "$LANG_ID" "$NEW_LINE" <<'PYEOF'
-import sys, re
 
-path, lang_id, new_line = sys.argv[1], sys.argv[2], sys.argv[3]
-text = open(path).read()
+def sort_key(entry):
+    tag, name = entry
+    # Compare base letters, ignoring accents, spaces and punctuation.
+    normalized = unicodedata.normalize("NFKD", name)
+    letters = "".join(c for c in normalized if c.isalpha()).lower()
+    return letters, name, tag
 
-# Match the langs! { ... } block
-pattern = re.compile(r'(langs!\s*\{)([^}]*?)(\})', re.DOTALL)
-m = pattern.search(text)
-if not m:
-    print("Error: could not find langs! block in lib.rs", file=sys.stderr)
-    sys.exit(1)
 
-block_body = m.group(2)
-lines = block_body.split('\n')
+path = Path(sys.argv[1])
+lang_id, lang_name = sys.argv[2:]
+text = path.read_text(encoding="utf-8")
+block = re.search(r'langs!\s*\{(.*?)^\}', text, re.MULTILINE | re.DOTALL)
+if not block:
+    sys.exit("Error: could not find langs! block in lib.rs")
 
-# Collect entry lines (non-empty, non-whitespace-only)
-entry_lines = [(l, l.strip().split(':')[0].strip().strip('"')) for l in lines if l.strip()]
-entry_lines.append((new_line, lang_id))
-entry_lines.sort(key=lambda x: x[1])
+entries = []
+for line in block[1].strip().splitlines():
+    match = re.fullmatch(r'\s*"([^"]+)":\s*(".*"),?\s*', line)
+    if not match:
+        sys.exit(f"Error: unexpected langs! entry: {line}")
+    entries.append((match[1], json.loads(match[2])))
+entries.append((lang_id, lang_name))
 
-new_body = '\n' + '\n'.join(l for l, _ in entry_lines) + '\n'
-new_text = text[:m.start()] + m.group(1) + new_body + m.group(3) + text[m.end():]
-
-open(path, 'w').write(new_text)
+# The langs! macro requires commas between entries but not after the last.
+body = ",\n".join(
+    f'    "{tag}": {json.dumps(name, ensure_ascii=False)}'
+    for tag, name in sorted(entries, key=sort_key)
+)
+path.write_text(text[:block.start(1)] + "\n" + body + "\n" + text[block.end(1):], encoding="utf-8")
 print(f"Inserted {lang_id} into {path}")
 PYEOF
