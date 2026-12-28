@@ -52,6 +52,43 @@ struct Version {
     url: String,
 }
 
+struct ProfileRefresh {
+    player_id: i32,
+    initial_rks: f32,
+}
+
+impl ProfileRefresh {
+    fn start(player: &User, cancel_delete_request: bool) -> (Self, Task<Result<User>>) {
+        let snapshot = Self {
+            player_id: player.id,
+            initial_rks: player.rks,
+        };
+        let task = Task::new(async move {
+            Client::refresh_tokens(cancel_delete_request).await?;
+            let me = Client::get_me().await?;
+            // Both restore paths require the check matching the original HYKB or email login.
+            #[cfg(feature = "hykb")]
+            crate::ensure_anti_addiction(&me).await?;
+            Ok(me)
+        });
+        (snapshot, task)
+    }
+
+    fn apply(&self, current: Option<&mut User>, mut refreshed: User) -> bool {
+        let Some(player) = current else { return false };
+        if self.player_id != player.id || self.player_id != refreshed.id {
+            return false;
+        }
+        // Home can be covered for an entire play before we poll the /me response.
+        // Keep any more recent score receipt, including a decrease in RKS.
+        if player.rks != self.initial_rks {
+            refreshed.rks = player.rks;
+        }
+        *player = refreshed;
+        true
+    }
+}
+
 pub struct HomePage {
     icons: Arc<Icons>,
 
@@ -65,7 +102,7 @@ pub struct HomePage {
     next_page: Option<NextPage>,
 
     login: Login,
-    update_task: Option<Task<Result<User>>>,
+    update_task: Option<(ProfileRefresh, Task<Result<User>>)>,
     /// Outcome of the session-restore pending-delete dialog: 0 = none,
     /// 1 = confirm (cancel the deletion and retry), 2 = cancel (log out).
     pending_delete_choice: Arc<AtomicI8>,
@@ -120,28 +157,12 @@ impl HomePage {
         // online anti-addiction check, so they always restore (even from a
         // migrated config); offline mode there only skips the non-essential
         // requests.
-        #[cfg(feature = "hykb")]
-        let restore = get_data().me.is_some();
-        #[cfg(not(feature = "hykb"))]
-        let restore = get_data().me.is_some() && !offline;
-        let update_task = if restore {
-            let user_id = get_data().me.as_ref().unwrap().id;
+        let update_task = get_data().me.as_ref().filter(|_| cfg!(feature = "hykb") || !offline).map(|me| {
             if !offline {
-                UserManager::request(user_id);
+                UserManager::request(me.id);
             }
-            Some(Task::new(async {
-                Client::refresh_tokens(false).await?;
-                let me = Client::get_me().await?;
-                // On HYKB builds a restored session still requires anti-addiction
-                // coverage, from the check matching how it was signed in: the
-                // HYKB SDK for HYKB logins, GTS for email logins.
-                #[cfg(feature = "hykb")]
-                crate::ensure_anti_addiction(&me).await?;
-                Ok(me)
-            }))
-        } else {
-            None
-        };
+            ProfileRefresh::start(me, false)
+        });
 
         let flavor = client_flavor().await;
 
@@ -504,9 +525,10 @@ impl Page for HomePage {
                     Some(Task::new(async move { Ok(recv_raw(Client::get("/me/char").query(&[("locale", locale)])).await?.json().await?) }));
             }
         }
-        if let Some(task) = &mut self.update_task {
+        if let Some((refresh, task)) = &mut self.update_task {
             if let Some(res) = task.take() {
                 match res {
+                    Err(_) if get_data().me.as_ref().is_some_and(|me| me.id != refresh.player_id) => {}
                     Err(err) => {
                         let expired = err.downcast_ref::<SessionExpired>().is_some_and(SessionExpired::is_current);
                         if expired {
@@ -552,8 +574,9 @@ impl Page for HomePage {
                         }
                     }
                     Ok(val) => {
-                        get_data_mut().me = Some(val);
-                        save_data()?;
+                        if refresh.apply(get_data_mut().me.as_mut(), val) {
+                            save_data()?;
+                        }
                     }
                 }
                 self.update_task = None;
@@ -570,17 +593,12 @@ impl Page for HomePage {
         }
         match self.pending_delete_choice.swap(0, Ordering::Relaxed) {
             1 => {
-                let tokens = get_data().tokens.clone();
-                self.update_task = tokens.map(|_| {
-                    Task::new(async move {
-                        Client::refresh_tokens(true).await?;
-                        let me = Client::get_me().await?;
-                        // Same coverage rule as the startup restore above.
-                        #[cfg(feature = "hykb")]
-                        crate::ensure_anti_addiction(&me).await?;
-                        Ok(me)
-                    })
-                });
+                let data = get_data();
+                self.update_task = data
+                    .me
+                    .as_ref()
+                    .filter(|_| data.tokens.is_some())
+                    .map(|me| ProfileRefresh::start(me, true));
             }
             2 => {
                 crate::force_logout();
@@ -904,5 +922,48 @@ impl Page for HomePage {
 
     fn next_scene(&mut self, s: &mut SharedState) -> NextScene {
         self.sf.next_scene(s.t).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProfileRefresh, User};
+
+    fn refresh() -> ProfileRefresh {
+        ProfileRefresh {
+            player_id: 1,
+            initial_rks: 12.,
+        }
+    }
+
+    #[test]
+    fn profile_refresh_preserves_newer_score_receipts_but_updates_other_fields() {
+        for (current, expected) in [(12., 12.5), (12.25, 12.25), (11.75, 11.75)] {
+            let mut player = User {
+                id: 1,
+                rks: current,
+                ..User::default()
+            };
+            let response = User {
+                id: 1,
+                rks: 12.5,
+                exp: 42,
+                ..User::default()
+            };
+            assert!(refresh().apply(Some(&mut player), response));
+            assert_eq!(player.rks, expected);
+            assert_eq!(player.exp, 42);
+        }
+    }
+
+    #[test]
+    fn old_profile_refresh_cannot_restore_or_replace_an_account() {
+        let mut original = User { id: 1, ..User::default() };
+        let mut other = User { id: 2, ..User::default() };
+        assert!(!refresh().apply(None, original.clone()));
+        assert!(!refresh().apply(Some(&mut original), other.clone()));
+        assert_eq!(original.id, 1);
+        assert!(!refresh().apply(Some(&mut other), original));
+        assert_eq!(other.id, 2);
     }
 }
