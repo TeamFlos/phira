@@ -12,3 +12,6 @@ sys-locale = { workspace = true }
 tracing = { workspace = true }
 unic-langid = { version = "0.9.6", features = ["macros"] }
 walkdir = { workspace = true }
+
+[dev-dependencies]
+unicode-normalization = "0.1.26"
