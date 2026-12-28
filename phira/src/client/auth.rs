@@ -5,24 +5,33 @@ use reqwest::{header, Request, RequestBuilder, Response, StatusCode, Url};
 use std::{collections::HashSet, future::Future, sync::Arc};
 use tokio::sync::Mutex;
 
-pub(super) type TokenPair = (String, String);
-
 pub(super) struct Credentials {
-    pub pair: TokenPair,
+    pub access_token: String,
+    pub refresh_token: String,
     expires_at: Option<DateTime<Utc>>,
 }
 
 impl Credentials {
-    pub fn restored(pair: TokenPair) -> Self {
-        Self { pair, expires_at: None }
+    pub fn restored(access_token: String, refresh_token: String) -> Self {
+        Self {
+            access_token,
+            refresh_token,
+            expires_at: None,
+        }
     }
 
-    pub fn issued(pair: TokenPair, expires_at: Option<DateTime<Utc>>) -> Self {
+    pub fn issued(access_token: String, refresh_token: String, expires_at: Option<DateTime<Utc>>) -> Self {
         // Older servers may omit expireAt. Recheck those credentials after a short interval.
         Self {
-            pair,
+            access_token,
+            refresh_token,
             expires_at: Some(expires_at.unwrap_or_else(|| Utc::now() + TimeDelta::minutes(5))),
         }
+    }
+
+    /// Tuple layout persisted in `Data::tokens`: access token first, refresh token second.
+    pub fn token_pair(&self) -> (String, String) {
+        (self.access_token.clone(), self.refresh_token.clone())
     }
 
     pub fn needs_refresh(&self, now: DateTime<Utc>) -> bool {
@@ -39,7 +48,7 @@ pub(super) struct Session {
 impl Session {
     pub fn new(credentials: Credentials) -> Self {
         Self {
-            issued_tokens: std::sync::Mutex::new(HashSet::from([credentials.pair.0.clone()])),
+            issued_tokens: std::sync::Mutex::new(HashSet::from([credentials.access_token.clone()])),
             credentials: ArcSwap::from_pointee(credentials),
             refresh_lock: Mutex::new(()),
         }
@@ -50,7 +59,7 @@ impl Session {
     }
 
     pub fn store_credentials(&self, credentials: Arc<Credentials>) {
-        self.issued_tokens.lock().unwrap().insert(credentials.pair.0.clone());
+        self.issued_tokens.lock().unwrap().insert(credentials.access_token.clone());
         self.credentials.store(credentials);
     }
 
@@ -63,7 +72,7 @@ impl Session {
         let credentials = self.credentials.load_full();
         let refresh_needed = match mode {
             RefreshMode::BeforeSend => credentials.needs_refresh(Utc::now()),
-            RefreshMode::Rejected => credentials.pair.0 == token,
+            RefreshMode::Rejected => credentials.access_token == token,
         };
         if refresh_needed {
             self.refresh(&credentials, false, refresh).await

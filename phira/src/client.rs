@@ -72,8 +72,21 @@ pub fn sync_client() -> Result<()> {
         header::HeaderValue::from_str(&format!("Bearer {token}"))?;
     }
     let current = SESSION.load_full().map(|session| session.credentials.load_full());
-    if current.as_ref().map(|credentials| &credentials.pair) != tokens {
-        SESSION.store(tokens.cloned().map(Credentials::restored).map(Session::new).map(Arc::new));
+    let matches_persisted = match (current.as_ref(), tokens) {
+        (Some(credentials), Some((access_token, refresh_token))) => {
+            credentials.access_token == *access_token && credentials.refresh_token == *refresh_token
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    if !matches_persisted {
+        SESSION.store(
+            tokens
+                .cloned()
+                .map(|(access_token, refresh_token)| Credentials::restored(access_token, refresh_token))
+                .map(Session::new)
+                .map(Arc::new),
+        );
     }
     CLIENT.store(client);
     Ok(())
@@ -165,7 +178,7 @@ pub async fn send_raw(request: RequestBuilder) -> Result<Response> {
             if !is_current_session(&session) {
                 bail!("session changed before sending request");
             }
-            Ok(credentials.pair.0.clone())
+            Ok(credentials.access_token.clone())
         }
     })
     .await
@@ -221,7 +234,7 @@ async fn request_refresh(session: &Arc<Session>, credentials: Arc<Credentials>, 
         bail!("session changed while refreshing token");
     }
     let resp = Client::request_login(LoginParams::RefreshToken {
-        token: &credentials.pair.1,
+        token: &credentials.refresh_token,
         cancel_delete_request,
     })
     .await
@@ -233,7 +246,7 @@ async fn request_refresh(session: &Arc<Session>, credentials: Arc<Credentials>, 
     }
     let credentials = Arc::new(resp.into_credentials()?);
     session.store_credentials(Arc::clone(&credentials));
-    get_data_mut().tokens = Some(credentials.pair.clone());
+    get_data_mut().tokens = Some(credentials.token_pair());
     // Keep rotated credentials usable in memory even if writing to disk fails.
     if let Err(err) = save_data() {
         warn!(?err, "failed to persist refreshed tokens");
@@ -268,7 +281,7 @@ struct LoginResp {
 impl LoginResp {
     fn into_credentials(self) -> Result<Credentials> {
         header::HeaderValue::from_str(&format!("Bearer {}", self.token))?;
-        Ok(Credentials::issued((self.token, self.refresh_token), self.expire_at))
+        Ok(Credentials::issued(self.token, self.refresh_token, self.expire_at))
     }
 }
 
@@ -319,7 +332,7 @@ impl Client {
         let request = CLIENT.load().request(method, url);
         if Url::parse(url).is_ok_and(|url| auth::accepts_session(&url, API_URL)) {
             if let Some(session) = SESSION.load_full() {
-                return request.bearer_auth(&session.credentials.load().pair.0);
+                return request.bearer_auth(&session.credentials.load().access_token);
             }
         }
         request
@@ -415,7 +428,7 @@ impl Client {
         {
             let session = SESSION.load_full().context("not logged in")?;
             let credentials = session.credentials.load_full();
-            if credentials.pair.1 != token {
+            if credentials.refresh_token != token {
                 bail!("session changed before refreshing token");
             }
             refresh_session(&session, &credentials, cancel_delete_request).await?;
@@ -471,7 +484,7 @@ impl Client {
         let _guard = SESSION_UPDATE_LOCK.lock().unwrap();
         let client = build_client()?;
         let credentials = login.into_credentials()?;
-        get_data_mut().tokens = Some(credentials.pair.clone());
+        get_data_mut().tokens = Some(credentials.token_pair());
         // Every explicit login starts a new session, even for the same account.
         CLIENT.store(client);
         SESSION.store(Some(Arc::new(Session::new(credentials))));
@@ -582,7 +595,7 @@ impl Client {
         if !is_current_session(&session) {
             bail!("session changed while authenticating");
         }
-        Ok(session.credentials.load().pair.0.clone())
+        Ok(session.credentials.load().access_token.clone())
     }
 
     pub async fn best_record(id: i32) -> Result<SimpleRecord> {
