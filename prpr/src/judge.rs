@@ -69,7 +69,7 @@ pub fn play_sfx(sfx: &mut Sfx, config: &Config) {
 }
 
 #[cfg(all(not(target_os = "windows"), not(target_os = "ios")))]
-fn get_uptime() -> f64 {
+pub fn get_uptime() -> f64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     let ret = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
     assert!(ret == 0);
@@ -77,12 +77,12 @@ fn get_uptime() -> f64 {
 }
 
 #[cfg(target_os = "ios")]
-fn get_uptime() -> f64 {
+pub fn get_uptime() -> f64 {
     objc2_foundation::NSProcessInfo::processInfo().systemUptime()
 }
 
 #[cfg(target_os = "windows")]
-fn get_uptime() -> f64 {
+pub fn get_uptime() -> f64 {
     miniquad::native::windows::get_uptime()
 }
 
