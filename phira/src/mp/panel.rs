@@ -2,7 +2,7 @@ use crate::{
     client::{Chart, Ptr, UserManager},
     dir, get_data,
     mp::L10N_LOCAL,
-    scene::{Downloading, SongScene, RECORD_ID},
+    scene::{Downloading, SongScene},
 };
 use anyhow::{anyhow, Context, Result};
 use inputbox::InputBox;
@@ -24,7 +24,7 @@ use smallvec::SmallVec;
 use std::{
     fs::File,
     path::Path,
-    sync::{atomic::Ordering, Arc},
+    sync::{mpsc, Arc},
 };
 use tracing::warn;
 
@@ -54,6 +54,45 @@ impl Message {
             .max_width(mw)
             .multiline()
     }
+}
+
+struct PendingRecord {
+    room: RoomId,
+    player: i32,
+    rx: mpsc::Receiver<i32>,
+}
+
+impl PendingRecord {
+    fn can_resume(&self, player: Option<i32>, room: Option<&RoomId>, state: Option<RoomState>) -> bool {
+        player == Some(self.player) && room == Some(&self.room) && matches!(state, Some(RoomState::Playing))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RoundReport {
+    Played(i32),
+    Aborted,
+}
+
+fn take_round_report(pending: &mut Option<PendingRecord>, room: Option<&RoomId>, ping_fail_count: u8) -> Option<RoundReport> {
+    let record = pending.as_ref()?;
+    if Some(&record.room) != room {
+        *pending = None;
+        return None;
+    }
+    // Missed heartbeats do not end a round. Keep the result queued for recovery.
+    if ping_fail_count >= 2 {
+        return None;
+    }
+    // Leaving the results screen can precede upload completion. Only the last
+    // sender dropping without a record means the round was abandoned.
+    let report = match record.rx.try_recv() {
+        Ok(id) => RoundReport::Played(id),
+        Err(mpsc::TryRecvError::Empty) => return None,
+        Err(mpsc::TryRecvError::Disconnected) => RoundReport::Aborted,
+    };
+    *pending = None;
+    Some(report)
 }
 
 pub struct MPPanel {
@@ -96,7 +135,7 @@ pub struct MPPanel {
 
     chart_id: Option<i32>,
     game_start_consumed: bool,
-    need_upload: bool,
+    pending_record: Option<PendingRecord>,
     entered: bool,
 
     next_scene: Option<NextScene>,
@@ -152,7 +191,7 @@ impl MPPanel {
 
             chart_id: None,
             game_start_consumed: false,
-            need_upload: false,
+            pending_record: None,
             entered: false,
 
             next_scene: None,
@@ -175,6 +214,7 @@ impl MPPanel {
     fn has_task(&self) -> bool {
         self.connect_task.is_some()
             || self.create_room_task.is_some()
+            || self.join_room_task.is_some()
             || self.chat_task.is_some()
             || self.download_task.is_some()
             || self.task.is_some()
@@ -380,6 +420,8 @@ impl MPPanel {
                 }
                 if self.disconnect_btn.touch(touch, t) {
                     self.client = None;
+                    self.pending_record = None;
+                    self.game_start_consumed = false;
                     self.msgs.clear();
                     self.msgs_dirty_from = 0;
                     return true;
@@ -469,24 +511,40 @@ impl MPPanel {
             let state = client.blocking_room_state();
             if matches!(state, Some(RoomState::Playing)) {
                 if !self.game_start_consumed {
+                    let room = client.blocking_room_id().context("multiplayer room disappeared during launch")?;
+                    let player = client.me().context("missing multiplayer user at launch")?.id;
                     self.game_start_consumed = true;
-                    let id = self.chart_id.unwrap();
-                    RECORD_ID.store(-1, Ordering::Relaxed);
-                    self.need_upload = true;
-                    self.entered = false;
+                    let (tx, rx) = mpsc::channel();
+                    self.pending_record = Some(PendingRecord { room, player, rx });
+                    // A failed launch stays on the panel without another enter().
+                    self.entered = true;
+                    let id = self.chart_id.context("missing chart at multiplayer launch")?;
                     self.scene_task = SongScene::global_launch(
                         Some(id),
                         &format!("download/{id}"),
                         Mods::default(),
                         GameMode::NoRetry,
-                        self.client.as_ref().map(Arc::clone),
+                        Some((Arc::clone(client), tx)),
                         None,
                         None,
                         false,
                     )?;
+                    self.entered = self.scene_task.is_none();
+                } else if self.entered && self.pending_record.is_some() && self.task.is_none() && self.connect_task.is_none() {
+                    if let Some(report) = take_round_report(&mut self.pending_record, client.blocking_room_id().as_ref(), client.ping_fail_count()) {
+                        let client = Arc::clone(client);
+                        self.task = Some(Task::new(async move {
+                            match report {
+                                RoundReport::Played(id) => client.played(id).await,
+                                RoundReport::Aborted => client.abort().await,
+                            }
+                        }));
+                    }
                 }
             } else {
                 self.game_start_consumed = false;
+                self.pending_record = None;
+                self.scene_task = None;
             }
             if let Some(RoomState::SelectChart(chart)) = state {
                 self.chart_id = chart;
@@ -497,6 +555,13 @@ impl MPPanel {
                 match res {
                     Ok(client) => {
                         show_message(mtl!("connect-success")).ok();
+                        // Authentication may restore the same in-progress room.
+                        if !self.pending_record.as_ref().is_some_and(|record| {
+                            record.can_resume(client.me().map(|user| user.id), client.blocking_room_id().as_ref(), client.blocking_room_state())
+                        }) {
+                            self.pending_record = None;
+                            self.scene_task = None;
+                        }
                         self.client = Some(client.into());
                     }
                     Err(err) => {
@@ -596,7 +661,7 @@ impl MPPanel {
                         };
                     }
                 }
-                self.task = None;
+                self.join_room_task = None;
             }
         }
         if let Some((id, text)) = take_input() {
@@ -625,23 +690,13 @@ impl MPPanel {
             if let Some(res) = poll_future(task.as_mut()) {
                 match res {
                     Err(err) => {
+                        self.entered = true;
                         show_error(err);
                     }
                     Ok(scene) => self.next_scene = Some(scene),
                 }
                 self.scene_task = None;
             }
-        }
-        if self.need_upload && self.entered {
-            let id = RECORD_ID.load(Ordering::Relaxed);
-            if id != -1 {
-                let client = self.clone_client();
-                self.task = Some(Task::new(async move { client.played(id).await }));
-            } else {
-                let client = self.clone_client();
-                self.task = Some(Task::new(async move { client.abort().await }));
-            }
-            self.need_upload = false;
         }
         Ok(())
     }
@@ -822,5 +877,68 @@ impl MPPanel {
     #[inline]
     pub fn next_scene(&mut self) -> Option<NextScene> {
         self.next_scene.take()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mpsc, take_round_report, PendingRecord, RoomId, RoomState, RoundReport};
+
+    fn pending_record(room: &RoomId) -> (mpsc::Sender<i32>, Option<PendingRecord>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            tx,
+            Some(PendingRecord {
+                room: room.clone(),
+                player: 7,
+                rx,
+            }),
+        )
+    }
+
+    #[test]
+    fn delayed_upload_reports_once_after_leaving_results() {
+        let room: RoomId = "game".to_owned().try_into().unwrap();
+        let (tx, mut pending) = pending_record(&room);
+        assert_eq!(take_round_report(&mut pending, Some(&room), 0), None);
+        tx.send(42).unwrap();
+        drop(tx);
+        assert_eq!(take_round_report(&mut pending, Some(&room), 0), Some(RoundReport::Played(42)));
+        assert_eq!(take_round_report(&mut pending, Some(&room), 0), None);
+    }
+
+    #[test]
+    fn reconnect_to_the_same_round_delivers_the_queued_record_once() {
+        let room: RoomId = "game".to_owned().try_into().unwrap();
+        let (tx, mut pending) = pending_record(&room);
+        tx.send(42).unwrap();
+        drop(tx);
+        assert_eq!(take_round_report(&mut pending, Some(&room), 2), None);
+        let record = pending.as_ref().unwrap();
+        assert!(!record.can_resume(Some(8), Some(&room), Some(RoomState::Playing)));
+        assert!(!record.can_resume(Some(7), Some(&room), Some(RoomState::SelectChart(None))));
+        assert!(record.can_resume(Some(7), Some(&room), Some(RoomState::Playing)));
+        assert_eq!(take_round_report(&mut pending, Some(&room), 0), Some(RoundReport::Played(42)));
+        assert_eq!(take_round_report(&mut pending, Some(&room), 0), None);
+    }
+
+    #[test]
+    fn abandoned_round_reports_abort_once() {
+        let room: RoomId = "game".to_owned().try_into().unwrap();
+        let (tx, mut pending) = pending_record(&room);
+        drop(tx);
+        assert_eq!(take_round_report(&mut pending, Some(&room), 0), Some(RoundReport::Aborted));
+        assert_eq!(take_round_report(&mut pending, Some(&room), 0), None);
+    }
+
+    #[test]
+    fn stale_upload_cannot_report_to_another_room() {
+        let room: RoomId = "old".to_owned().try_into().unwrap();
+        let other: RoomId = "new".to_owned().try_into().unwrap();
+        let (tx, mut pending) = pending_record(&room);
+        tx.send(42).unwrap();
+        assert!(!pending.as_ref().unwrap().can_resume(Some(7), Some(&other), Some(RoomState::Playing)));
+        assert_eq!(take_round_report(&mut pending, Some(&other), 0), None);
+        assert_eq!(take_round_report(&mut pending, Some(&room), 0), None);
     }
 }

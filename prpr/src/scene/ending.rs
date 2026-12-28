@@ -1,6 +1,6 @@
 prpr_l10n::tl_file!("ending");
 
-use super::{draw_background, game::SimpleRecord, loading::UploadFn, NextScene, Scene};
+use super::{draw_background, game::SimpleRecord, loading::UploadFn, NextScene, Scene, UploadResult};
 use crate::{
     config::{Config, Mods},
     core::{BOLD_FONT, PGR_FONT},
@@ -8,7 +8,6 @@ use crate::{
     info::ChartInfo,
     judge::{icon_index, PlayResult},
     scene::show_message,
-    task::Task,
     time::TimeManager,
     ui::{button_hit, clip_sector, DRectButton, Dialog, MessageHandle, RectButton, Ui},
 };
@@ -16,7 +15,7 @@ use anyhow::Result;
 use macroquad::prelude::*;
 use sasa::{AudioClip, AudioManager, Music, MusicParams};
 use serde::Deserialize;
-use std::{cell::RefCell, ops::DerefMut};
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Deserialize)]
 pub struct RecordUpdateState {
@@ -24,6 +23,27 @@ pub struct RecordUpdateState {
     pub improvement: u32,
     pub gain_exp: f32,
     pub new_rks: Option<f32>,
+    pub rks_delta: Option<f32>,
+}
+
+struct Upload {
+    result: UploadResult,
+    message: MessageHandle,
+}
+
+impl Upload {
+    fn start(upload: &UploadFn, data: &[u8]) -> Self {
+        Self {
+            result: upload(data.to_vec()),
+            message: show_message(tl!("uploading")).handle(),
+        }
+    }
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        self.message.cancel();
+    }
 }
 
 pub struct EndingScene {
@@ -51,7 +71,8 @@ pub struct EndingScene {
     rated: bool,
 
     upload_fn: Option<UploadFn>,
-    upload_task: Option<(Task<Result<RecordUpdateState>>, MessageHandle)>,
+    upload_task: Option<Upload>,
+    retry_upload: Rc<Cell<bool>>,
     record_data: Option<Vec<u8>>,
     best_record: Option<SimpleRecord>,
 
@@ -95,9 +116,7 @@ impl EndingScene {
                 ..Default::default()
             },
         )?;
-        let upload_task = upload_fn
-            .as_ref()
-            .and_then(|f| record_data.clone().map(|data| (f(data), show_message(tl!("uploading")).handle())));
+        let upload_task = upload_fn.as_ref().zip(record_data.as_deref()).map(|(f, data)| Upload::start(f, data));
         Ok(Self {
             background,
             illustration,
@@ -122,6 +141,7 @@ impl EndingScene {
                     improvement,
                     gain_exp: 0.,
                     new_rks: None,
+                    rks_delta: None,
                 })
             },
             rated: upload_task.is_some(),
@@ -138,6 +158,7 @@ impl EndingScene {
 
             upload_fn,
             upload_task,
+            retry_upload: Rc::default(),
             record_data,
             best_record,
             detail_mode: false,
@@ -151,10 +172,6 @@ impl EndingScene {
             avg_fps,
         })
     }
-}
-
-thread_local! {
-    static RE_UPLOAD: RefCell<bool> = RefCell::default();
 }
 
 impl Scene for EndingScene {
@@ -179,22 +196,15 @@ impl Scene for EndingScene {
 
     fn touch(&mut self, tm: &mut TimeManager, touch: &Touch) -> Result<bool> {
         let t = tm.now() as f32;
-        if self.btn_retry.touch(touch, t) {
-            if self.upload_task.is_some() {
-                show_message(tl!("still-uploading"));
-            } else {
-                self.tr_start = t;
-                self.next = 1;
-            }
+        if self.next != 0 {
             return Ok(true);
         }
-        if self.btn_proceed.touch(touch, t) {
-            if self.upload_task.is_some() {
-                show_message(tl!("still-uploading"));
-            } else {
-                self.tr_start = t;
-                self.next = 2;
-            }
+        let retry = self.btn_retry.touch(touch, t);
+        if retry || self.btn_proceed.touch(touch, t) {
+            // Detach immediately so a late failure cannot open a dialog over the next play.
+            self.upload_task = None;
+            self.tr_start = t;
+            self.next = if retry { 1 } else { 2 };
             return Ok(true);
         }
         if self.btn_detail.touch(touch) {
@@ -210,34 +220,34 @@ impl Scene for EndingScene {
         if tm.now() >= 0. && self.target.is_none() && self.bgm.paused() {
             self.bgm.play()?;
         }
-        if RE_UPLOAD.with(|it| std::mem::replace(it.borrow_mut().deref_mut(), false)) && self.upload_task.is_none() {
-            self.upload_task = self
-                .record_data
-                .clone()
-                .map(|data| ((self.upload_fn.as_ref().unwrap())(data), show_message(tl!("uploading")).handle()));
+        if self.next == 0 && self.retry_upload.replace(false) && self.upload_task.is_none() {
+            if let Some((f, data)) = self.upload_fn.as_ref().zip(self.record_data.as_deref()) {
+                self.upload_task = Some(Upload::start(f, data));
+            }
         }
-        if let Some((task, handle)) = &mut self.upload_task {
-            if let Some(result) = task.take() {
-                handle.cancel();
-                match result {
-                    Err(err) => {
-                        let error = format!("{:?}", err.context(tl!("upload-failed")));
-                        Dialog::plain(tl!("upload-failed"), error)
-                            .buttons(vec![tl!("upload-cancel").to_string(), tl!("upload-retry").to_string()])
-                            .listener(move |_dialog, pos| {
-                                if pos == 1 {
-                                    RE_UPLOAD.with(|it| *it.borrow_mut() = true);
-                                }
-                                false
-                            })
-                            .show();
-                    }
-                    Ok(state) => {
-                        self.update_state = Some(state);
-                        show_message(tl!("uploaded")).ok();
-                    }
+        if let Some(upload) = &self.upload_task {
+            let result = match upload.result.take() {
+                Some(result) => result,
+                None if Rc::strong_count(&upload.result) > 1 => return Ok(()),
+                None => Err(anyhow::anyhow!("upload session ended")),
+            };
+            self.upload_task = None;
+            match result {
+                Err(err) => {
+                    let error = format!("{:?}", err.context(tl!("upload-failed")));
+                    let retry = Rc::clone(&self.retry_upload);
+                    Dialog::plain(tl!("upload-failed"), error)
+                        .buttons(vec![tl!("upload-cancel").to_string(), tl!("upload-retry").to_string()])
+                        .listener(move |_dialog, pos| {
+                            retry.set(pos == 1);
+                            false
+                        })
+                        .show();
                 }
-                self.upload_task = None;
+                Ok(state) => {
+                    self.update_state = Some(state);
+                    show_message(tl!("uploaded")).ok();
+                }
             }
         }
         Ok(())
@@ -498,8 +508,7 @@ impl Scene for EndingScene {
                 .color(semi_white(0.6))
                 .size(s)
                 .draw_using(&BOLD_FONT);
-            let text = if let Some((new_rks, now)) = self.update_state.as_ref().and_then(|it| it.new_rks).zip(self.player_rks) {
-                let delta = new_rks - now;
+            let text = if let Some(delta) = self.update_state.as_ref().and_then(|it| it.rks_delta) {
                 if delta.abs() > 1e-5 {
                     format!("{:+.2}", delta)
                 } else {

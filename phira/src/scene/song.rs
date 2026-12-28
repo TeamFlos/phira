@@ -8,8 +8,8 @@ use super::{
 use crate::{
     charts_view::{delete_local_chart, NEED_UPDATE},
     client::{
-        basic_client_builder, recv_raw, send_raw, Chart, ChartRef, ChartRefChartInfo, Client, Collection, CollectionUpdate, Permissions, Ptr, Record,
-        User, UserManager, CLIENT_TOKEN,
+        basic_client_builder, recv_raw, send_raw, upload, Chart, ChartRef, ChartRefChartInfo, Client, Collection, CollectionUpdate, Permissions, Ptr,
+        Record, User, UserManager, CLIENT_TOKEN,
     },
     data::{BriefChartInfo, LocalChart},
     dir, get_data, get_data_mut,
@@ -25,7 +25,6 @@ use crate::{
 };
 use ::rand::{thread_rng, Rng};
 use anyhow::{bail, Context, Error, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, Utc};
 use core::f32;
 use futures_util::StreamExt;
@@ -45,7 +44,7 @@ use prpr::{
     judge::{icon_index, Judge},
     scene::{
         request_file, request_input, return_file, return_input, show_error, show_message, take_file, take_input, BasicPlayer, GameMode, LoadingScene,
-        LocalSceneTask, NextScene, RecordUpdateState, SaveFn, Scene, SimpleRecord, UpdateFn, UploadFn,
+        LocalSceneTask, NextScene, SaveFn, Scene, SimpleRecord, UpdateFn,
     },
     task::Task,
     time::TimeManager,
@@ -55,7 +54,7 @@ use regex::Regex;
 use reqwest::Method;
 use sanitize_filename::sanitize;
 use sasa::{AudioClip, Frame, Music, MusicParams};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -66,7 +65,7 @@ use std::{
     io::{BufWriter, Cursor, Seek, Write},
     path::Path,
     sync::{
-        atomic::{AtomicBool, AtomicI32, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex, Weak,
     },
     thread_local,
@@ -86,7 +85,6 @@ static CONFIRM_OVERWRITE: AtomicBool = AtomicBool::new(false);
 static CONFIRM_UPLOAD: AtomicBool = AtomicBool::new(false);
 static CONFIRM_AUTOCOMPLETE: AtomicBool = AtomicBool::new(false);
 static SKIP_AUTOCOMPLETE: AtomicBool = AtomicBool::new(false);
-pub static RECORD_ID: AtomicI32 = AtomicI32::new(-1);
 
 /// Matches any `@name#id (role)` or `@name#id` or `@name (role)` or `@name`.
 /// Parentheses may be ASCII `()` or fullwidth `（）`; whitespace before `(` is optional.
@@ -347,6 +345,7 @@ pub struct SongScene {
 
     ldb: Option<(Option<u32>, Vec<LdbItem>)>,
     ldb_task: Option<Task<Result<Vec<LdbItem>>>>,
+    refresh_after_upload: bool,
     ldb_btn: RectButton,
     ldb_scroll: Scroll,
     ldb_fader: Fader,
@@ -525,6 +524,7 @@ impl SongScene {
 
             ldb: None,
             ldb_task: None,
+            refresh_after_upload: false,
             ldb_btn: RectButton::new(),
             ldb_scroll: Scroll::new(),
             ldb_fader: Fader::new().with_distance(0.12),
@@ -728,6 +728,7 @@ impl SongScene {
             return;
         }
         let Some(id) = self.info.id else { return };
+        self.refresh_after_upload = upload::pending(id);
         self.ldb = None;
         let std = self.ldb_std;
         self.ldb_task = Some(Task::new(async move {
@@ -850,7 +851,7 @@ impl SongScene {
         local_path: &str,
         mods: Mods,
         mode: GameMode,
-        client: Option<Arc<phira_mp_client::Client>>,
+        multiplayer: Option<(Arc<phira_mp_client::Client>, mpsc::Sender<i32>)>,
         background_output: Option<Arc<Mutex<Option<SafeTexture>>>>,
         record: Option<SimpleRecord>,
         is_unlock: bool,
@@ -869,8 +870,9 @@ impl SongScene {
         if !rated && can_rated && mode == GameMode::Normal {
             show_message(tl!("warn-unrated")).warn();
         }
+        let (client, round) = multiplayer.unzip();
         let update_fn = client.and_then(|mut client| {
-            let live = client.blocking_state().unwrap().live;
+            let live = client.blocking_state().is_some_and(|state| state.live);
             let addr = get_data().config.mp_address.clone();
             let mut reconnect_task: Option<Task<Result<phira_mp_client::Client>>> = None;
             let update_fn: Option<UpdateFn> = if live {
@@ -1021,44 +1023,9 @@ impl SongScene {
                 rks: it.rks,
                 historic_best: record.map_or(0, |it| it.score as u32),
             });
-            let upload_fn: Option<UploadFn> = Some(Arc::new(move |data: Vec<u8>| {
-                Task::new(async move {
-                    #[derive(Serialize)]
-                    #[serde(rename_all = "camelCase")]
-                    struct Req {
-                        chart: i32,
-                        token: String,
-                        chart_updated: Option<DateTime<Utc>>,
-                    }
-                    #[derive(Deserialize)]
-                    #[serde(rename_all = "camelCase")]
-                    struct Resp {
-                        id: i32,
-                        exp_delta: f64,
-                        new_best: bool,
-                        improvement: u32,
-                        new_rks: f32,
-                    }
-                    let resp: Resp = recv_raw(Client::post(
-                        "/play/upload",
-                        &Req {
-                            chart: id.unwrap(),
-                            token: STANDARD.encode(data),
-                            chart_updated,
-                        },
-                    ))
-                    .await?
-                    .json()
-                    .await?;
-                    RECORD_ID.store(resp.id, Ordering::Relaxed);
-                    Ok(RecordUpdateState {
-                        best: resp.new_best,
-                        improvement: resp.improvement,
-                        gain_exp: resp.exp_delta as f32,
-                        new_rks: Some(resp.new_rks),
-                    })
-                })
-            }));
+            let upload_fn = id
+                .zip(player.as_ref())
+                .map(|(id, player)| upload::for_chart(player.id, id, chart_updated, round));
             if is_unlock {
                 #[cfg(not(feature = "video"))]
                 {
@@ -1914,6 +1881,10 @@ impl Scene for SongScene {
     }
 
     fn update(&mut self, tm: &mut TimeManager) -> Result<()> {
+        if self.refresh_after_upload && !self.info.id.is_some_and(upload::pending) {
+            self.refresh_after_upload = false;
+            self.load_ldb();
+        }
         let t = tm.now() as f32;
         self.menu.update(t);
         self.fav_menu.update(t);

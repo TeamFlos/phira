@@ -2,6 +2,7 @@
 
 mod auth;
 mod model;
+pub(crate) mod upload;
 pub use model::*;
 
 use std::{borrow::Cow, collections::HashMap, fmt, marker::PhantomData, sync::Arc};

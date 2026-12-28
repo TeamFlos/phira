@@ -7,7 +7,6 @@ use crate::{
     info::ChartInfo,
     judge::Judge,
     scene::game::SimpleRecord,
-    task::Task,
     time::TimeManager,
     ui::{clip_rounded_rect, rounded_rect_shadow, LoadingParams, ShadowConfig, Ui, PREFER_REDUCED_MOTION},
 };
@@ -21,7 +20,9 @@ use tracing::warn;
 const BEFORE_TIME: f32 = 1.;
 const FADE_IN_TIME: f32 = 0.6;
 
-pub type UploadFn = Arc<dyn Fn(Vec<u8>) -> Task<Result<RecordUpdateState>>>;
+/// The application owns the upload. Taking the response acknowledges it on the results screen.
+pub type UploadResult = std::rc::Rc<std::cell::Cell<Option<Result<RecordUpdateState>>>>;
+pub type UploadFn = Arc<dyn Fn(Vec<u8>) -> UploadResult>;
 pub type UpdateFn = Box<dyn FnMut(f64, &mut Resource, &mut Judge)>;
 pub type SaveFn = Box<dyn Fn(SimpleRecord) -> Result<()>>;
 

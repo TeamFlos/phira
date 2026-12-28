@@ -299,6 +299,7 @@ async fn the_main() -> Result<()> {
         }
         last_frame_start = frame_start as f32;
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            client::upload::update();
             main.update()?;
             main.render(&mut painter)?;
             if let Ok(paused) = rx.try_recv() {
