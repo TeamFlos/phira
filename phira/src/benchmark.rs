@@ -16,11 +16,26 @@ use report::Sample;
 use scenario::Scenario;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{cell::Cell, ffi::CStr, rc::Rc, sync::mpsc, time::Instant};
+use std::{cell::Cell, ffi::CStr, rc::Rc, time::Instant};
 
 // Not exported by miniquad's desktop GL bindings.
+const GL_VENDOR: u32 = 0x1F00;
 const GL_RENDERER: u32 = 0x1F01;
 const GL_MAX_SAMPLES: u32 = 0x8D57;
+const GL_SAMPLE_BUFFERS: u32 = 0x80A8;
+const GL_SAMPLES: u32 = 0x80A9;
+
+fn gl_window_sample_count() -> Result<u32> {
+    // Query before any chart render target is bound. GL reports zero for single sampling.
+    let (mut framebuffer, mut buffers, mut samples) = (0, 0, 0);
+    unsafe {
+        gl::glGetIntegerv(gl::GL_FRAMEBUFFER_BINDING, &mut framebuffer);
+        ensure!(framebuffer == 0, "expected the default OpenGL framebuffer");
+        gl::glGetIntegerv(GL_SAMPLE_BUFFERS, &mut buffers);
+        gl::glGetIntegerv(GL_SAMPLES, &mut samples);
+    }
+    Ok(if buffers == 0 { 1 } else { samples as u32 })
+}
 
 pub fn run() -> Result<()> {
     if std::env::args().nth(2).as_deref() == Some("--help") {
@@ -82,12 +97,11 @@ async fn load_game(scenario: &Scenario, clock: Rc<Cell<f64>>) -> Result<GameScen
 async fn play(scenario: Scenario) -> Result<()> {
     let runtime = super::init_runtime()?;
     let _guard = runtime.enter();
-    let (tx, rx) = mpsc::channel();
-    *super::MESSAGES_TX.lock().unwrap() = Some(tx);
     unsafe { get_internal_gl() }
         .quad_context
         .display_mut()
-        .set_pause_resume_listener(super::on_pause_resume);
+        .set_pause_resume_listener(report::record_window_event);
+    let window_sample_count = gl_window_sample_count()?;
     let (_, mut painter) = super::load_fonts().await.context("load assets/phigros.ttf and assets/font.ttf")?;
     let time = Rc::new(Cell::new(0.));
     // Tokio's file reads wake their caller; macroquad's frame waker panics on wake.
@@ -102,20 +116,22 @@ async fn play(scenario: Scenario) -> Result<()> {
     let available = game.chart_end_time();
     let end = scenario.duration.map_or(available, |d| scenario.start + d);
     ensure!(scenario.start < end && end <= available, "requested interval does not fit chart (ends at {available}s)");
+    let mut max_samples = 0;
+    unsafe { gl::glGetIntegerv(GL_MAX_SAMPLES, &mut max_samples) };
     if scenario.render.sample_count > 1 {
-        let mut max_samples = 0;
-        unsafe { gl::glGetIntegerv(GL_MAX_SAMPLES, &mut max_samples) };
         ensure!(scenario.render.sample_count as i32 <= max_samples, "MSAA exceeds GL_MAX_SAMPLES ({max_samples})");
     }
     let metadata = json!({
         "schema_version": 1,
         "game": {
             "version": env!("VERSION_STRING"),
-            "video_build": cfg!(feature = "video"),
         },
         "chart": {
             "path": scenario.chart,
             "sha256": hex::encode(Sha256::digest(game.chart_bytes())),
+            "lines": game.chart.lines.len(),
+            "notes": game.chart.lines.iter().map(|line| line.notes.len()).sum::<usize>(),
+            "effects": game.chart.extra.effects.len() + game.chart.extra.global_effects.len(),
         },
         "benchmark": {
             "mode": "realtime",
@@ -124,6 +140,8 @@ async fn play(scenario: Scenario) -> Result<()> {
         },
         "render": {
             "resolution": scenario.resolution,
+            "window_mode": "windowed",
+            "window_sample_count": window_sample_count,
             "vsync_requested": scenario.vsync,
             "config": scenario.render,
             "post_processing_enabled": !game.res.no_effect,
@@ -132,13 +150,15 @@ async fn play(scenario: Scenario) -> Result<()> {
             "api": "opengl",
             "api_version": gl_string(gl::GL_VERSION),
             "renderer": gl_string(GL_RENDERER),
+            "vendor": gl_string(GL_VENDOR),
+            "max_samples": (max_samples > 0).then_some(max_samples),
         },
     });
     let mut main = Main::new(Box::new(game), TimeManager::default(), None).await?;
     let mut samples = Vec::with_capacity(((end - scenario.start) * 1000.).ceil() as usize);
     let mut frame_start = Instant::now();
     loop {
-        ensure!(rx.try_recv().is_err() && !main.paused(), "playback interrupted");
+        ensure!(!main.paused(), "playback paused unexpectedly");
         ensure!([screen_width() as i32, screen_height() as i32] == scenario.resolution, "window size differs from requested resolution");
         let previous = time.get();
         let update_start = Instant::now();
@@ -156,7 +176,7 @@ async fn play(scenario: Scenario) -> Result<()> {
         let yield_start = Instant::now();
         next_frame().await;
         let next = Instant::now();
-        // GameScene clamps its intro and positive chart offsets to zero.
+        // Label the complete frame by its update time. The intro is clamped to zero.
         if t > 0. && t >= scenario.start {
             samples.push(Sample {
                 chart_time_s: t,
@@ -169,5 +189,5 @@ async fn play(scenario: Scenario) -> Result<()> {
         frame_start = next;
     }
     ensure!(!samples.is_empty(), "no frames in measurement interval");
-    report::write(&scenario.output, &metadata, &mut samples)
+    report::write(&scenario.output, metadata, &samples)
 }

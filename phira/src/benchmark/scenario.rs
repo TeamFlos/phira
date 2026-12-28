@@ -13,7 +13,7 @@ phira-main --benchmark-config <scenario.json>
   --effects <true|false>  Default: true
   --fxaa <true|false>     Default: false
   --vsync <true|false>    Request swap interval 1 or 0 (default: false)
-  --output <directory>    Default: benchmark-results";
+  --output <directory>    Write frames.csv and metadata.json (default: benchmark-results)";
 
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
