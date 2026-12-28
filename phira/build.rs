@@ -46,7 +46,6 @@ fn main() {
     let git_dir = git_stdout(&["rev-parse", "--git-dir"]).unwrap_or_else(|| ".git".to_string());
     println!("cargo:rerun-if-changed={}/HEAD", git_dir);
     println!("cargo:rerun-if-changed={}/packed-refs", git_dir);
-    println!("cargo:rerun-if-changed={}/index", git_dir);
 
     if let Some(ref_path) = git_stdout(&["symbolic-ref", "-q", "HEAD"]) {
         println!("cargo:rerun-if-changed={}/{}", git_dir, ref_path);
@@ -54,6 +53,10 @@ fn main() {
 
     let git_hash = git_stdout(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=VERSION_STRING={}", version_string(env!("CARGO_PKG_VERSION"), &git_hash));
+    if std::env::var_os("CARGO_FEATURE_BENCHMARK").is_none() {
+        return;
+    }
+    println!("cargo:rerun-if-changed={}/index", git_dir);
     println!("cargo:rustc-env=BUILD_PROFILE={}", std::env::var("PROFILE").unwrap_or_else(|_| "unknown".to_owned()));
     println!("cargo:rustc-env=BUILD_TARGET={}", std::env::var("TARGET").unwrap_or_else(|_| "unknown".to_owned()));
     println!("cargo:rustc-env=BUILD_RUSTC={}", rustc_version());

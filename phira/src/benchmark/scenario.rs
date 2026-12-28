@@ -6,20 +6,15 @@ use std::{fs, path::PathBuf};
 pub const USAGE: &str = "phira-main --benchmark <chart.zip|directory> [options]
 phira-main --benchmark-config <scenario.json>
   PHIRA_RENDER_BACKEND=opengl|vulkan (default: Vulkan on Windows/Linux, OpenGL elsewhere)
-  --start <seconds>       Play from the beginning, start warmup at this chart time (alias --warmup)
-  --discard <seconds>     Discard this many seconds after --start before sampling (default: 0)
-  --duration <seconds>    Measurement duration after warmup/discard (default: until track end)
+  --start <seconds>       Play from the beginning, measure from this chart time (alias --warmup)
+  --duration <seconds>    Default: until the end of the track
   --resolution <WxH>      Default: 1280x720
   --msaa <1|2|4|8>        Chart samples (default: 1)
   --particle <true|false> Default: true
   --effects <true|false>  Default: true
   --fxaa <true|false>     Default: false
   --vsync <true|false>    Request swap interval 1 or 0 (default: false)
-  --min-frames <count>    Fail if fewer frames are sampled (default: 0)
-  --runs <count>          Measure independent processes and aggregate (default: 1)
-  --output <directory>    Default: benchmark-results
-
-With --runs > 1, each run writes run-XX/{frames.csv,metadata.json,summary.json}; the root gets aggregate.json.";
+  --output <directory>    Write frames.csv and metadata.json (default: benchmark-results)";
 
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -53,10 +48,7 @@ pub struct Scenario {
     pub render: Render,
     #[serde(alias = "warmup")]
     pub start: f64,
-    pub discard: f64,
     pub duration: Option<f64>,
-    pub min_frames: u64,
-    pub runs: u32,
 }
 
 impl Default for Scenario {
@@ -70,10 +62,7 @@ impl Default for Scenario {
             vsync: false,
             render: Render::default(),
             start: 0.,
-            discard: 0.,
             duration: None,
-            min_frames: 0,
-            runs: 1,
         }
     }
 }
@@ -102,10 +91,7 @@ impl Scenario {
                         s.resolution = [w.parse()?, h.parse()?];
                     }
                     "--start" | "--warmup" => s.start = value.parse()?,
-                    "--discard" => s.discard = value.parse()?,
                     "--duration" => s.duration = Some(value.parse()?),
-                    "--min-frames" => s.min_frames = value.parse()?,
-                    "--runs" => s.runs = value.parse()?,
                     "--vsync" => s.vsync = value.parse()?,
                     "--msaa" => s.render.sample_count = value.parse()?,
                     "--particle" => s.render.particle = value.parse()?,
@@ -119,12 +105,9 @@ impl Scenario {
         ensure!(scenario.version == 1 && scenario.mode == "realtime", "expected version 1, mode realtime");
         ensure!(!scenario.chart.as_os_str().is_empty() && !scenario.output.as_os_str().is_empty(), "missing chart or output path");
         ensure!(scenario.start.is_finite() && scenario.start >= 0., "invalid start time");
-        ensure!(scenario.discard.is_finite() && scenario.discard >= 0., "invalid discard time");
-        ensure!((scenario.start + scenario.discard).is_finite(), "invalid warmup interval");
         if let Some(duration) = scenario.duration {
             ensure!(duration.is_finite() && duration > 0., "invalid duration");
         }
-        ensure!((1..=100).contains(&scenario.runs), "runs must be between 1 and 100");
         ensure!(scenario.resolution.iter().all(|n| (1..=32767).contains(n)), "invalid resolution");
         ensure!(matches!(scenario.render.sample_count, 1 | 2 | 4 | 8), "expected 1, 2, 4 or 8 samples");
         ensure!(!scenario.render.disable_effect || !scenario.render.fxaa, "FXAA requires effects");
@@ -170,14 +153,8 @@ mod tests {
             "640x360",
             "--start",
             "1.5",
-            "--discard",
-            "0.5",
             "--duration",
             "2.5",
-            "--min-frames",
-            "100",
-            "--runs",
-            "3",
             "--msaa",
             "4",
             "--particle",
@@ -193,10 +170,7 @@ mod tests {
         assert_eq!(scenario.output, output);
         assert_eq!(scenario.resolution, [640, 360]);
         assert_eq!(scenario.start, 1.5);
-        assert_eq!(scenario.discard, 0.5);
         assert_eq!(scenario.duration, Some(2.5));
-        assert_eq!(scenario.min_frames, 100);
-        assert_eq!(scenario.runs, 3);
         assert!(scenario.vsync);
         assert_eq!(scenario.render.sample_count, 4);
         assert!(!scenario.render.particle);
@@ -218,10 +192,7 @@ mod tests {
                 "vsync": false,
                 "render": {"sample_count": 2, "particle": false, "disable_effect": false, "fxaa": true},
                 "warmup": 2.0,
-                "discard": 0.25,
-                "duration": 1.0,
-                "min_frames": 50,
-                "runs": 2
+                "duration": 1.0
             }"#,
         )?;
         let scenario = Scenario::parse(args(&["--benchmark-config", config.to_str().unwrap()]))?;
@@ -231,10 +202,7 @@ mod tests {
         assert_eq!(scenario.output, dir.path().join("out"));
         assert_eq!(scenario.resolution, [800, 450]);
         assert_eq!(scenario.start, 2.0);
-        assert_eq!(scenario.discard, 0.25);
         assert_eq!(scenario.duration, Some(1.0));
-        assert_eq!(scenario.min_frames, 50);
-        assert_eq!(scenario.runs, 2);
         assert_eq!(scenario.render.sample_count, 2);
         assert!(scenario.render.fxaa);
         Ok(())
@@ -254,10 +222,7 @@ mod tests {
         assert!(err(&["--msaa", "3"]).contains("expected 1, 2, 4 or 8 samples"));
         assert!(err(&["--effects", "false", "--fxaa", "true"]).contains("FXAA requires effects"));
         assert!(err(&["--start", "-1"]).contains("invalid start time"));
-        assert!(err(&["--discard", "-1"]).contains("invalid discard time"));
         assert!(err(&["--duration", "0"]).contains("invalid duration"));
-        assert!(err(&["--runs", "0"]).contains("runs must be between 1 and 100"));
-        assert!(err(&["--runs", "101"]).contains("runs must be between 1 and 100"));
         assert!(err(&["--resolution", "0x720"]).contains("invalid resolution"));
         assert!(err(&["--bogus", "1"]).contains("unknown option"));
         assert!(err(&["--start"]).contains("missing value"));
