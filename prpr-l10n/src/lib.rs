@@ -16,20 +16,21 @@ mod macros;
 
 pub mod tools;
 
+// Picker order by native name. Keep in sync with scripts/add_locale_lang.sh.
 langs! {
+    "id-ID": "Bahasa Indonesia",
     "de-DE": "Deutsch",
     "en-US": "English",
     "fr-FR": "Français",
-    "id-ID": "Bahasa Indonesia",
-    "ja-JP": "日本語",
-    "ko-KR": "한국어",
-    "mn-MN": "Монгол",
     "pl-PL": "Polski",
     "pt-BR": "Português",
+    "vi-VN": "Tiếng Việt",
+    "tr-TR": "Türkçe",
+    "mn-MN": "Монгол",
     "ru-RU": "Русский",
     "th-TH": "แบบไทย",
-    "tr-TR": "Türkçe",
-    "vi-VN": "Tiếng Việt",
+    "ko-KR": "한국어",
+    "ja-JP": "日本語",
     "zh-CN": "简体中文",
     "zh-TW": "繁體中文"
 }

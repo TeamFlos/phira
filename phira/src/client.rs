@@ -12,7 +12,7 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 use auth::{send_with_refresh, Session};
 use once_cell::sync::Lazy;
 use prpr::scene::SimpleRecord;
-use prpr_l10n::LANG_IDENTS;
+use prpr_l10n::FALLBACK_LANG;
 use reqwest::{header, ClientBuilder, Method, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -44,8 +44,8 @@ pub fn basic_client_builder() -> ClientBuilder {
     builder
 }
 
-fn client_locale() -> String {
-    get_data().language.clone().unwrap_or(LANG_IDENTS[0].to_string())
+pub(crate) fn client_locale() -> String {
+    get_data().language.as_deref().unwrap_or(FALLBACK_LANG).to_owned()
 }
 
 /// Distribution flavor of this build, read from the optional `flavor` asset.
