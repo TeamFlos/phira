@@ -319,13 +319,24 @@ impl Data {
             )?;
             self.collection_uuids.insert(0, uuid);
         }
-        let charts = dir::charts()?;
-        self.local_records
-            .retain(|local_path, _| Path::new(&format!("{charts}/{local_path}")).exists());
+        self.prune_local_records(&charts);
 
         self.config.init();
         PREFER_REDUCED_MOTION.store(self.prefer_reduced_motion, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn prune_local_records(&mut self, charts: &str) {
+        self.local_records.retain(|local_path, _| {
+            // Chapter charts use virtual :song:difficulty keys. Their offset directories
+            // are optional and have different names, so neither path can prove removal.
+            if let Some(asset) = local_path.strip_prefix(':') {
+                return asset.split_once(':').is_some_and(|(song, difficulty)| {
+                    !song.is_empty() && !difficulty.is_empty() && !difficulty.contains(':') && !asset.contains(['/', '\\'])
+                });
+            }
+            Path::new(&format!("{charts}/{local_path}")).exists()
+        });
     }
 
     pub fn find_chart_by_path(&self, local_path: &str) -> Option<usize> {
@@ -390,5 +401,33 @@ impl Data {
             })
             .value()
             .clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Data;
+
+    #[test]
+    fn startup_keeps_chapter_scores_and_prunes_missing_disk_charts() {
+        let charts = tempfile::tempdir().unwrap();
+        std::fs::create_dir(charts.path().join("_snow_hd")).unwrap();
+        std::fs::create_dir_all(charts.path().join("custom/kept")).unwrap();
+        let mut data: Data = serde_json::from_str(
+            r#"{"local_records":{
+                ":snow:hd":{"score":985000,"accuracy":0.99,"fullCombo":true},
+                ":jumping23:ex":{"score":900000,"accuracy":0.91,"fullCombo":false},
+                "custom/kept":null, "download/42":null, ":malformed":null
+            }}"#,
+        )
+        .unwrap();
+
+        data.prune_local_records(charts.path().to_str().unwrap());
+
+        assert_eq!(data.local_records[":snow:hd"].as_ref().unwrap().score, 985000);
+        assert_eq!(data.local_records[":jumping23:ex"].as_ref().unwrap().score, 900000);
+        assert!(data.local_records.contains_key("custom/kept"));
+        assert!(!data.local_records.contains_key("download/42"));
+        assert!(!data.local_records.contains_key(":malformed"));
     }
 }
