@@ -28,7 +28,7 @@ use serde::Deserialize;
 use std::{
     borrow::Cow,
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{atomic::Ordering, mpsc, Arc},
 };
 
@@ -476,7 +476,28 @@ impl GeneralList {
         false
     }
 
-    fn dir_size(path: impl Into<PathBuf>) -> io::Result<u64> {
+    // On iOS this root is Library/Caches. Keep the system directory and other libraries' files intact.
+    fn cache_entries(root: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
+        let mut entries = Vec::new();
+        for name in ["http-cache", "image", "censor.bin"] {
+            let path = root.join(name);
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err),
+            };
+            let managed = match name {
+                "censor.bin" => metadata.is_file(),
+                _ => metadata.is_dir(),
+            };
+            if managed {
+                entries.push((path, metadata));
+            }
+        }
+        Ok(entries)
+    }
+
+    fn cache_size(root: &Path) -> io::Result<u64> {
         fn inner(mut dir: fs::ReadDir) -> io::Result<u64> {
             dir.try_fold(0, |acc, file| {
                 let file = file?;
@@ -488,14 +509,33 @@ impl GeneralList {
             })
         }
 
-        inner(fs::read_dir(path.into())?)
+        Self::cache_entries(root)?.into_iter().try_fold(0, |acc, (path, data)| {
+            let size = if data.is_dir() { inner(fs::read_dir(path)?)? } else { data.len() };
+            Ok(acc + size)
+        })
+    }
+
+    fn clear_cache(root: &Path) -> io::Result<()> {
+        for (path, data) in Self::cache_entries(root)? {
+            let result = if data.is_dir() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            };
+            match result {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
     }
 
     fn update_cache_size(&mut self) -> Result<()> {
         self.cache_size = None;
 
         let cache_dir = dir::cache()?;
-        self.cache_task = Some(Task::new(async { Ok(Self::dir_size(cache_dir)?) }));
+        self.cache_task = Some(Task::new(async move { Ok(Self::cache_size(Path::new(&cache_dir))?) }));
         Ok(())
     }
 
@@ -516,8 +556,9 @@ impl GeneralList {
         }
 
         if self.cache_btn.touch(touch, t) {
-            fs::remove_dir_all(dir::cache()?)?;
+            let result = Self::clear_cache(Path::new(&dir::cache()?));
             self.update_cache_size()?;
+            result?;
             show_message(tl!("item-cache-cleared")).ok();
             return Ok(Some(false));
         }
@@ -1139,6 +1180,51 @@ impl DebugList {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clearing_cache_keeps_the_system_directory_and_unrelated_entries() {
+        use super::{fs, GeneralList};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("Library/Caches");
+        fs::create_dir_all(cache.join("http-cache/content")).unwrap();
+        fs::create_dir_all(cache.join("image")).unwrap();
+        fs::create_dir_all(cache.join("another-library")).unwrap();
+        fs::write(cache.join("http-cache/content/file"), b"abc").unwrap();
+        fs::write(cache.join("image/thumb"), b"de").unwrap();
+        fs::write(cache.join("censor.bin"), b"f").unwrap();
+        fs::write(cache.join("another-library/data"), b"keep").unwrap();
+        fs::write(cache.join("unrelated"), b"keep").unwrap();
+
+        assert_eq!(GeneralList::cache_size(&cache).unwrap(), 6);
+        GeneralList::clear_cache(&cache).unwrap();
+        GeneralList::clear_cache(&cache).unwrap();
+        assert_eq!(GeneralList::cache_size(&cache).unwrap(), 0);
+        assert!(cache.is_dir());
+        assert!(!cache.join("http-cache/content/file").exists());
+        assert!(!cache.join("image/thumb").exists());
+        assert!(!cache.join("censor.bin").exists());
+        assert_eq!(fs::read(cache.join("another-library/data")).unwrap(), b"keep");
+        assert_eq!(fs::read(cache.join("unrelated")).unwrap(), b"keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_operations_do_not_follow_directory_links() {
+        use super::{fs, GeneralList};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("Caches");
+        let other = dir.path().join("other");
+        fs::create_dir(&cache).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("file"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&other, cache.join("image")).unwrap();
+
+        assert_eq!(GeneralList::cache_size(&cache).unwrap(), 0);
+        GeneralList::clear_cache(&cache).unwrap();
+        assert_eq!(fs::read(other.join("file")).unwrap(), b"keep");
+    }
+
     #[test]
     fn manual_log_export_includes_recent_logs_without_a_crash() {
         use std::{fs::File, io::Read, sync::Arc};

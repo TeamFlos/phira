@@ -144,7 +144,10 @@ mod dir {
     use crate::{CACHE_DIR, DATA_PATH};
 
     fn ensure(s: &str) -> Result<String> {
-        let s = format!("{}/{}", DATA_PATH.lock().unwrap().as_ref().map(|it| it.as_str()).unwrap_or("."), s);
+        ensure_path(format!("{}/{}", DATA_PATH.lock().unwrap().as_deref().unwrap_or("."), s))
+    }
+
+    fn ensure_path(s: String) -> Result<String> {
         let path = std::path::Path::new(&s);
         if !path.exists() {
             std::fs::create_dir_all(path)?;
@@ -153,10 +156,10 @@ mod dir {
     }
 
     pub fn cache() -> Result<String> {
-        if let Some(cache) = &*CACHE_DIR.lock().unwrap() {
-            ensure(cache)
-        } else {
-            ensure("cache")
+        // Android and OHOS supply an absolute cache directory, iOS supplies "Caches" relative to Library.
+        match CACHE_DIR.lock().unwrap().as_deref() {
+            Some(cache) if std::path::Path::new(cache).is_absolute() => ensure_path(cache.to_owned()),
+            cache => ensure(cache.unwrap_or("cache")),
         }
     }
 
@@ -165,7 +168,7 @@ mod dir {
     }
 
     pub fn cache_image_local() -> Result<String> {
-        ensure(&format!("{}/image", cache()?))
+        ensure_path(format!("{}/image", cache()?))
     }
 
     pub fn root() -> Result<String> {
