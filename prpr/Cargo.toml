@@ -9,6 +9,7 @@ license = { workspace = true }
 [features]
 default = ["log"]
 video = ["dep:prpr-avc"]
+benchmark = []
 log = ["dep:tracing-subscriber", "dep:colored", "dep:tracing-appender"]
 
 [dependencies]

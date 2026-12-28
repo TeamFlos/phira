@@ -5,6 +5,8 @@ prpr_l10n::tl_file!("common" ttl crate::);
 mod inner;
 
 mod anim;
+#[cfg(all(feature = "benchmark", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+pub mod benchmark;
 mod censor;
 mod charts_view;
 mod client;
@@ -195,6 +197,20 @@ mod dir {
     }
 }
 
+fn init_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    init_assets();
+    tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()
+}
+
+async fn load_fonts() -> Result<(FontArc, TextPainter)> {
+    once_cell::sync::Lazy::force(&prpr::ext::BLACK_TEXTURE);
+    let pgr_font = FontArc::try_from_vec(load_file("phigros.ttf").await?)?;
+    PGR_FONT.with(move |it| *it.borrow_mut() = Some(TextPainter::new(pgr_font, None)));
+    let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
+    let painter = TextPainter::new(font.clone(), None);
+    Ok((font, painter))
+}
+
 async fn the_main() -> Result<()> {
     #[cfg(target_env = "ohos")]
     {
@@ -203,13 +219,7 @@ async fn the_main() -> Result<()> {
         prpr::core::DPI_VALUE.store(250, std::sync::atomic::Ordering::Relaxed);
     };
 
-    init_assets();
-
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = init_runtime().unwrap();
     let _guard = rt.enter();
 
     #[cfg(target_os = "ios")]
@@ -245,13 +255,7 @@ async fn the_main() -> Result<()> {
     };
 
     macroquad::window::set_pause_resume_listener(on_pause_resume);
-    once_cell::sync::Lazy::force(&prpr::ext::BLACK_TEXTURE);
-
-    let pgr_font = FontArc::try_from_vec(load_file("phigros.ttf").await?)?;
-    PGR_FONT.with(move |it| *it.borrow_mut() = Some(TextPainter::new(pgr_font, None)));
-
-    let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
-    let mut painter = TextPainter::new(font.clone(), None);
+    let (font, mut painter) = load_fonts().await?;
 
     let mut main = Main::new(Box::new(MainScene::new(font).await?), TimeManager::default(), None).await?;
 

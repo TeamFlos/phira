@@ -3927,6 +3927,7 @@ version = "0.8.3"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "ash",
  "async-trait",
  "base64 0.22.1",
  "bitflags 2.11.0",

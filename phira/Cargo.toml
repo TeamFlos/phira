@@ -10,6 +10,7 @@ crate-type = ["lib", "cdylib"]
 [features]
 default = ["video"]
 video = ["prpr/video"]
+benchmark = ["prpr/benchmark", "dep:ash"]
 chat = []
 aa = []
 hykb = []
@@ -84,6 +85,9 @@ url = { workspace = true }
 walkdir = { workspace = true }
 zip = { workspace = true, features = ["chrono"] }
 zstd = "0.13"
+
+[target.'cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
+ash = { version = "0.37", optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_env = "ohos")))'.dependencies]
 sasa = { workspace = true, default-features = true }
