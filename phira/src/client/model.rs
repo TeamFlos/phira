@@ -21,12 +21,12 @@ use crate::{
     dir, get_data,
     images::{THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH},
 };
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Context, Result};
 use bytes::Bytes;
 use image::DynamicImage;
 use lru::LruCache;
 use once_cell::sync::Lazy;
-use reqwest::Response;
+use reqwest::{header, redirect::Policy, Response, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize, Serializer};
 use std::{
     any::Any,
@@ -34,7 +34,6 @@ use std::{
     marker::PhantomData,
     sync::{Arc, Mutex},
 };
-use tracing::debug;
 
 pub(crate) type ObjectMap<T> = LruCache<i32, Arc<T>>;
 type CacheMap = HashMap<&'static str, Arc<Mutex<Box<dyn Any + Send + Sync>>>>;
@@ -175,50 +174,76 @@ impl<'de, T: Object + 'static> Deserialize<'de> for Ptr<T> {
 
 pub static CACHE_DIR: Lazy<String> = Lazy::new(|| format!("{}/http-cache", dir::cache().unwrap_or_else(|_| ".".to_owned())));
 
+struct FileRequest {
+    url: Url,
+    authenticated: bool,
+}
+
+impl FileRequest {
+    fn new(url: &str, enable_anys: bool) -> Result<Self> {
+        let mut url = Url::parse(url)?;
+        let origin = url.origin().ascii_serialization();
+        if enable_anys && origin == API_URL {
+            if let Some(path) = url.path().strip_prefix("/files/") {
+                url.set_path(&format!("/anys/{path}"));
+            }
+        }
+        // Event UML can reference the alternate API origin as well as third-party files.
+        let authenticated = matches!(origin.as_str(), API_URL | "https://api.phira.cn");
+        Ok(Self { url, authenticated })
+    }
+
+    fn redirect(&mut self, location: Option<&header::HeaderValue>, gateway: &str) -> Result<()> {
+        let location = location.context("file redirect missing Location")?;
+        // Some CDNs send raw UTF-8 in Location. HeaderValue::to_str requires ASCII,
+        // whereas Url::join can encode the path and resolve relative references.
+        let location = std::str::from_utf8(location.as_bytes()).context("invalid file redirect encoding")?.trim();
+        ensure!(!location.is_empty(), "empty file redirect");
+        let next = if let Some(cid) = location.strip_prefix("anys://") {
+            ensure!(!cid.is_empty(), "missing anys content ID");
+            Url::parse(&format!("{}/{cid}", gateway.trim_end_matches('/')))?
+        } else {
+            self.url.join(location)?
+        };
+        ensure!(matches!(next.scheme(), "http" | "https"), "unsupported file redirect scheme");
+        ensure!(next.username().is_empty() && next.password().is_none(), "unexpected credentials in file redirect");
+        self.authenticated &= next.origin() == self.url.origin();
+        self.url = next;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct File {
     pub url: String,
 }
 impl File {
-    fn request(&self) -> reqwest::RequestBuilder {
-        let mut req = basic_client_builder().build().unwrap().get(&self.url);
-        // TODO: thread safety?
-        if get_data().enable_anys {
-            if let Some(path) = self.url.strip_prefix(API_URL) {
-                if let Some(rest_path) = path.strip_prefix("/files/") {
-                    let url = format!("{API_URL}/anys/{rest_path}");
-                    req = basic_client_builder().build().unwrap().get(url);
+    async fn fetch_raw(&self) -> Result<Response> {
+        const MAX_REDIRECTS: usize = 10;
+        let client = basic_client_builder().redirect(Policy::none()).build()?;
+        let mut file = FileRequest::new(&self.url, get_data().enable_anys)?;
+        for _ in 0..=MAX_REDIRECTS {
+            let mut request = client.get(file.url.clone());
+            if file.authenticated {
+                if let Some(token) = CLIENT_TOKEN.load().as_ref() {
+                    request = request.bearer_auth(token);
                 }
             }
+            let response = send_raw(request).await?;
+            if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                return Ok(response);
+            }
+            file.redirect(response.headers().get(header::LOCATION), &get_data().anys_gateway)?;
         }
-        if let Some(token) = CLIENT_TOKEN.load().as_ref() {
-            req.header("Authorization", format!("Bearer {token}"))
-        } else {
-            req
-        }
+        bail!("too many file redirects")
     }
 
     pub async fn fetch(&self) -> Result<Bytes> {
-        async fn fetch_raw(f: &File) -> Result<Response> {
-            send_raw(f.request()).await
-        }
         match cacache::read(&*CACHE_DIR, &self.url).await {
             Ok(data) => Ok(data.into()),
             Err(cacache::Error::EntryNotFound(..)) => {
-                let mut resp = fetch_raw(self).await?;
-                if resp.status().is_redirection() {
-                    let p2p_url = resp.headers().get("location").unwrap().to_str().unwrap().to_owned();
-                    if let Some(cid) = p2p_url.strip_prefix("anys://") {
-                        let cid = cid.to_owned();
-                        let data = get_data();
-                        let new_url = format!("{}/{}", data.anys_gateway, cid);
-                        debug!("p2p redirection: {} -> {}", p2p_url, new_url);
-                        resp = fetch_raw(&File { url: new_url }).await?
-                    } else {
-                        bail!("illegal p2p redirection: {}", p2p_url);
-                    }
-                }
+                let resp = self.fetch_raw().await?;
                 if !resp.status().is_success() {
                     bail!("{}", resp.text().await?);
                 } else {
@@ -312,5 +337,55 @@ impl Character {
             self.name_en = Some(name_en);
         }
         self.name_en.as_ref().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FileRequest;
+    use reqwest::header::HeaderValue;
+
+    #[test]
+    fn event_file_redirect_encodes_unicode_and_preserves_signed_query() {
+        let mut file = FileRequest::new("https://api.phira.cn/files/events/ltc2024/%E4%B8%8B.png", false).unwrap();
+        assert!(file.authenticated);
+        let location = HeaderValue::from_bytes("https://cdn.example/events/下.png?sign=a%2Fb&t=123".as_bytes()).unwrap();
+        file.redirect(Some(&location), "").unwrap();
+        assert_eq!(file.url.as_str(), "https://cdn.example/events/%E4%B8%8B.png?sign=a%2Fb&t=123");
+        assert!(!file.authenticated);
+        file.redirect(Some(&HeaderValue::from_static("../preview.ogg")), "").unwrap();
+        assert_eq!(file.url.as_str(), "https://cdn.example/preview.ogg");
+        assert!(!file.authenticated);
+    }
+
+    #[test]
+    fn file_authentication_stays_on_the_original_api_origin() {
+        let mut file = FileRequest::new("https://phira.5wyxi.com/files/a", false).unwrap();
+        file.redirect(Some(&HeaderValue::from_static("b")), "").unwrap();
+        assert_eq!(file.url.path(), "/files/b");
+        assert!(file.authenticated);
+        file.redirect(Some(&HeaderValue::from_static("//phira.5wyxi.com:8443/b")), "").unwrap();
+        assert!(!file.authenticated);
+        assert!(!FileRequest::new("https://third-party.example/image", false).unwrap().authenticated);
+    }
+
+    #[test]
+    fn anys_redirect_preserves_case_and_gateway_path() {
+        let mut file = FileRequest::new("https://phira.5wyxi.com/files/a?x=1", true).unwrap();
+        assert_eq!(file.url.as_str(), "https://phira.5wyxi.com/anys/a?x=1");
+        file.redirect(Some(&HeaderValue::from_static("anys://AbC")), "https://gateway.example/path/")
+            .unwrap();
+        assert_eq!(file.url.as_str(), "https://gateway.example/path/AbC");
+        assert!(!file.authenticated);
+    }
+
+    #[test]
+    fn invalid_file_locations_return_errors() {
+        let mut file = FileRequest::new("https://example.org/file", false).unwrap();
+        assert!(file.redirect(None, "").is_err());
+        for raw in ["", "anys://", "file:///tmp/a", "https://user@cdn.example/a", "https://["] {
+            assert!(file.redirect(Some(&HeaderValue::from_static(raw)), "https://gateway.example").is_err());
+        }
+        assert!(file.redirect(Some(&HeaderValue::from_bytes(&[0xff]).unwrap()), "").is_err());
     }
 }
