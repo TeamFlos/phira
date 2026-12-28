@@ -180,6 +180,16 @@ impl GameScene {
     pub const BEFORE_TIME: f64 = 0.7;
     pub const FADEOUT_TIME: f64 = WAIT_TIME + AFTER_TIME + 0.3;
 
+    #[cfg(feature = "benchmark")]
+    pub fn chart_bytes(&self) -> &[u8] {
+        &self.chart_bytes
+    }
+
+    #[cfg(feature = "benchmark")]
+    pub fn chart_end_time(&self) -> f64 {
+        self.res.track_length - f64::from(self.offset())
+    }
+
     pub async fn load_chart_bytes(fs: &mut dyn FileSystem, info: &ChartInfo) -> Result<Vec<u8>> {
         if let Ok(bytes) = fs.load_file(&info.chart).await {
             return Ok(bytes);
