@@ -19,12 +19,34 @@ fn version_string(v: &str, g: &str) -> String {
     }
 }
 
+fn rustc_version() -> String {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    std::process::Command::new(rustc)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|version| version.trim().to_owned())
+        .filter(|version| !version.is_empty())
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn enabled_features() -> String {
+    let mut features: Vec<String> = std::env::vars()
+        .filter_map(|(key, _)| key.strip_prefix("CARGO_FEATURE_").map(|name| name.to_ascii_lowercase()))
+        .collect();
+    features.sort();
+    features.join(",")
+}
+
 fn main() {
     dotenv_build::output(dotenv_build::Config::default()).unwrap();
 
     let git_dir = git_stdout(&["rev-parse", "--git-dir"]).unwrap_or_else(|| ".git".to_string());
     println!("cargo:rerun-if-changed={}/HEAD", git_dir);
     println!("cargo:rerun-if-changed={}/packed-refs", git_dir);
+    println!("cargo:rerun-if-changed={}/index", git_dir);
 
     if let Some(ref_path) = git_stdout(&["symbolic-ref", "-q", "HEAD"]) {
         println!("cargo:rerun-if-changed={}/{}", git_dir, ref_path);
@@ -32,4 +54,9 @@ fn main() {
 
     let git_hash = git_stdout(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=VERSION_STRING={}", version_string(env!("CARGO_PKG_VERSION"), &git_hash));
+    println!("cargo:rustc-env=BUILD_PROFILE={}", std::env::var("PROFILE").unwrap_or_else(|_| "unknown".to_owned()));
+    println!("cargo:rustc-env=BUILD_TARGET={}", std::env::var("TARGET").unwrap_or_else(|_| "unknown".to_owned()));
+    println!("cargo:rustc-env=BUILD_RUSTC={}", rustc_version());
+    println!("cargo:rustc-env=BUILD_FEATURES={}", enabled_features());
+    println!("cargo:rustc-env=BUILD_DIRTY={}", git_stdout(&["status", "--porcelain"]).is_some());
 }
