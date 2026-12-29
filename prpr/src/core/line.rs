@@ -290,11 +290,12 @@ impl LineRenderTask<'_> {
             appear_before,
             draw_below,
             incline_sin: self.incline.now_opt().map(|it| it.to_radians().sin()).unwrap_or_default(),
+            ctrl_identity: false,
         };
+        config.ctrl_identity = config.ctrl_obj.is_identity();
         let agg = frame.aggressive;
         let ctrl = &config.ctrl_obj;
-        let simple =
-            !agg && !appear_before.is_finite() && ctrl.alpha.is_default() && ctrl.size.is_default() && ctrl.pos.is_default() && ctrl.y.is_default();
+        let simple = !appear_before.is_finite() && ctrl.alpha.is_default() && ctrl.size.is_default() && ctrl.pos.is_default() && ctrl.y.is_default();
         let culler = if simple && config.incline_sin == 0. && self.notes.len() >= 8 {
             frame.culler.as_ref()
         } else {
@@ -338,7 +339,16 @@ impl LineRenderTask<'_> {
                     continue;
                 }
                 if let Some(culler) = culler {
-                    if culler.render_group(&self.notes[range.clone()], &self.cache.plain_cull, index, context, &mut config, &mut buffer.bpm) {
+                    let limit = height as f64 / speed;
+                    if culler.render_group(
+                        &self.notes[range.clone()],
+                        &self.cache.plain_cull,
+                        index,
+                        agg.then_some(limit),
+                        context,
+                        &mut config,
+                        &mut buffer.bpm,
+                    ) {
                         continue;
                     }
                 }
@@ -367,6 +377,22 @@ impl LineRenderTask<'_> {
     ) {
         let frame = context.frame;
         let model = context.model;
+        let agg = frame.aggressive;
+        // These bounds are consumed only by aggressive early termination.
+        let (height_above, height_below) = if agg {
+            let inverse = context.model.try_inverse().unwrap();
+            let screen_to_world = |point| inverse.transform_point(&point);
+            let (vw, vh) = (1.1, 1.);
+            let p = [
+                screen_to_world(Point::new(-vw, -vh)),
+                screen_to_world(Point::new(-vw, vh)),
+                screen_to_world(Point::new(vw, -vh)),
+                screen_to_world(Point::new(vw, vh)),
+            ];
+            (p[0].y.max(p[1].y.max(p[2].y.max(p[3].y))) * frame.aspect_ratio, -p[0].y.min(p[1].y.min(p[2].y.min(p[3].y))) * frame.aspect_ratio)
+        } else {
+            (0., 0.)
+        };
         let mut count = 0;
         let mut add = |range: Range<usize>, above, plain| {
             // Both chunk sizes preserve four-note SIMD boundaries. Buffers
@@ -397,6 +423,7 @@ impl LineRenderTask<'_> {
             let mut bpm = BpmList::default();
             let mut config = RenderConfig {
                 ctrl_obj: &mut ctrl,
+                ctrl_identity: true,
                 ..*config
             };
             let mut context = NoteRenderContext {
@@ -409,10 +436,25 @@ impl LineRenderTask<'_> {
                 if chunk.plain && notes[0].speed.is_nan() {
                     return;
                 }
+                let limit = (agg && chunk.plain).then(|| {
+                    let height = if chunk.above { height_above } else { height_below };
+                    height as f64 / notes[0].speed
+                });
                 if chunk.plain
-                    && culler
-                        .is_some_and(|culler| culler.render_group(notes, &self.cache.plain_cull, chunk.range.start, context, &mut config, &mut bpm))
+                    && culler.is_some_and(|culler| {
+                        culler.render_group(notes, &self.cache.plain_cull, chunk.range.start, limit, context, &mut config, &mut bpm)
+                    })
                 {
+                    return;
+                }
+                if agg && chunk.plain {
+                    let limit = limit.unwrap();
+                    for note in notes {
+                        if note.height - config.line_height + note.object.translation.1.now() as f64 > limit {
+                            break;
+                        }
+                        note.render_prepared(context, &mut config, &mut bpm);
+                    }
                     return;
                 }
                 for note in notes {

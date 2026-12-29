@@ -146,7 +146,7 @@ struct Lane {
 impl PlainNoteCuller {
     pub(crate) fn new(frame: &RenderFrame) -> Option<Self> {
         let aspect = frame.aspect_ratio;
-        if !PRESERVE_SUBNORMALS || frame.aggressive || !aspect.is_finite() || aspect <= 0. {
+        if !PRESERVE_SUBNORMALS || !aspect.is_finite() || aspect <= 0. {
             return None;
         }
         let half_width = [frame.note_scale(false), frame.note_scale(true)];
@@ -195,11 +195,13 @@ impl PlainNoteCuller {
 
     /// The caller supplies one cached speed range, with its side transform
     /// already applied. Chunking retains the range's four-note boundaries.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_group(
         &self,
         notes: &[Note],
         cache: &PlainNoteCache,
         first: usize,
+        limit: Option<f64>,
         context: &mut NoteRenderContext,
         config: &mut RenderConfig,
         bpm: &mut BpmList,
@@ -214,10 +216,37 @@ impl PlainNoteCuller {
         let speed = f64x4::splat(speed);
         let aspect = f64x4::splat(f64::from(self.aspect));
         let line_height = (f64x4::splat(config.line_height) / aspect) * speed;
+        // Screen culling is skipped only on the aggressive height-window path.
+        // Without a height window, keep culling even in aggressive mode.
+        let skip_cull = context.frame.aggressive && limit.is_some();
         let mut rest = notes;
         let mut offset = first;
+        let mut processed = 0;
+        let mut stopped = false;
         while let Some((batch, tail)) = rest.split_first_chunk::<4>() {
-            let mut draw = self.visible(batch, &projection, line_height, speed, cache, offset);
+            if let Some(limit) = limit {
+                let window = batch
+                    .iter()
+                    .position(|note| note.height - config.line_height + note.object.translation.1.now() as f64 > limit)
+                    .unwrap_or(4);
+                if window == 0 {
+                    stopped = true;
+                    break;
+                }
+                if window < 4 {
+                    for note in &batch[..window] {
+                        note.render_prepared(context, config, bpm);
+                    }
+                    processed += window;
+                    stopped = true;
+                    break;
+                }
+            }
+            let mut draw = if skip_cull {
+                0b1111
+            } else {
+                self.visible(batch, &projection, line_height, speed, cache, offset)
+            };
             while draw != 0 {
                 let index = draw.trailing_zeros() as usize;
                 batch[index].render_prepared(context, config, bpm);
@@ -225,9 +254,9 @@ impl PlainNoteCuller {
             }
             rest = tail;
             offset += 4;
+            processed += 4;
         }
 
-        let processed = notes.len() - rest.len();
         if let Some(note) = notes[..processed]
             .iter()
             .rev()
@@ -235,8 +264,13 @@ impl PlainNoteCuller {
         {
             note.init_ctrl_obj(config.ctrl_obj, config.line_height);
         }
-        for note in rest {
-            note.render_prepared(context, config, bpm);
+        if !stopped {
+            for note in rest {
+                if limit.is_some_and(|limit| note.height - config.line_height + note.object.translation.1.now() as f64 > limit) {
+                    break;
+                }
+                note.render_prepared(context, config, bpm);
+            }
         }
         true
     }
