@@ -28,7 +28,7 @@ use serde::Deserialize;
 use std::{
     borrow::Cow,
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{atomic::Ordering, mpsc, Arc},
 };
 
@@ -499,6 +499,18 @@ impl GeneralList {
         Ok(())
     }
 
+    fn clear_cache(cache_dir: &Path) -> Result<()> {
+        for entry in fs::read_dir(cache_dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn touch(&mut self, touch: &Touch, t: f32) -> Result<Option<bool>> {
         let data = get_data_mut();
         let config = &mut data.config;
@@ -516,7 +528,7 @@ impl GeneralList {
         }
 
         if self.cache_btn.touch(touch, t) {
-            fs::remove_dir_all(dir::cache()?)?;
+            Self::clear_cache(Path::new(&dir::cache()?))?;
             self.update_cache_size()?;
             show_message(tl!("item-cache-cleared")).ok();
             return Ok(Some(false));
@@ -1192,5 +1204,42 @@ mod tests {
 
         assert!(metadata.starts_with(&format!("Phira {}\n", env!("VERSION_STRING"))));
         assert!(!metadata.contains("GIT_HASH"));
+    }
+
+    #[test]
+    fn clear_cache_removes_all_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        std::fs::write(cache.join("censor.bin"), b"data").unwrap();
+        std::fs::create_dir(cache.join("image")).unwrap();
+        std::fs::write(cache.join("image/song.png"), b"image").unwrap();
+        std::fs::create_dir_all(cache.join("http-cache/content-v2")).unwrap();
+        std::fs::write(cache.join("http-cache/content-v2/entry"), b"cached").unwrap();
+
+        super::GeneralList::clear_cache(&cache).unwrap();
+        super::GeneralList::clear_cache(&cache).unwrap();
+
+        assert!(cache.is_dir());
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_cache_keeps_cache_directory_when_parent_is_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("Caches");
+        std::fs::create_dir(&cache).unwrap();
+        std::fs::write(cache.join("cached"), b"data").unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = super::GeneralList::clear_cache(&cache);
+
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
+        assert!(cache.is_dir());
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
     }
 }
