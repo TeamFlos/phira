@@ -8,7 +8,7 @@ pub struct MSRenderTarget {
     dim: (u32, u32),
     fbo: GLuint,
     input: RenderTarget,
-    output: [Option<RenderTarget>; 2],
+    output: [Option<(RenderTarget, GLuint)>; 2],
 }
 
 pub fn copy_fbo(src: GLuint, dst: GLuint, dim: (u32, u32)) -> bool {
@@ -38,7 +38,7 @@ pub fn internal_id(target: RenderTarget) -> GLuint {
     get_fbo(&target)
 }
 
-fn create_render_target_rgb8(width: u32, height: u32, sample_count: i32) -> RenderTarget {
+fn create_render_target_rgb8(width: u32, height: u32, sample_count: i32) -> (RenderTarget, GLuint) {
     let gl = unsafe { get_internal_gl() };
     let ctx = gl.quad_context;
 
@@ -51,40 +51,27 @@ fn create_render_target_rgb8(width: u32, height: u32, sample_count: i32) -> Rend
     });
 
     let render_pass = if sample_count > 1 {
-        let resolve_texture = ctx.new_render_texture(miniquad::TextureParams {
-            width,
-            height,
-            format: miniquad::TextureFormat::RGB8,
-            sample_count: 1,
-            ..Default::default()
-        });
-        ctx.new_render_pass_mrt(&[color_texture], Some(&[resolve_texture]), None)
+        ctx.new_render_pass_mrt(&[color_texture], None, None)
     } else {
         ctx.new_render_pass(color_texture, None)
     };
 
-    // Get the texture that contains the final result (resolve texture for MSAA, color texture otherwise)
-    let result_texture_id = if sample_count > 1 {
-        ctx.render_pass_color_attachments(render_pass)[0]
-    } else {
-        color_texture
-    };
-
-    RenderTarget {
-        texture: Texture2D::from_miniquad_texture(result_texture_id),
+    let target = RenderTarget {
+        texture: Texture2D::from_miniquad_texture(color_texture),
         render_pass: macroquad::texture::RenderPass {
-            color_texture: Texture2D::from_miniquad_texture(result_texture_id),
+            color_texture: Texture2D::from_miniquad_texture(color_texture),
             depth_texture: None,
             render_pass: std::sync::Arc::new(render_pass),
         },
-    }
+    };
+    let fbo = get_fbo(&target);
+    (target, fbo)
 }
 
 impl MSRenderTarget {
     pub fn new(dim: (u32, u32), samples: u32) -> Self {
-        let input = create_render_target_rgb8(dim.0, dim.1, samples as i32);
+        let (input, fbo) = create_render_target_rgb8(dim.0, dim.1, samples as i32);
         let output = create_render_target_rgb8(dim.0, dim.1, 1);
-        let fbo = get_fbo(&input);
         Self {
             dim,
             fbo,
@@ -94,16 +81,19 @@ impl MSRenderTarget {
     }
 
     pub fn blit(&self) {
-        if let Some(target) = &self.output[0] {
-            let dst_fbo = get_fbo(target);
-            copy_fbo(self.fbo, dst_fbo, self.dim);
+        if let Some((_, dst_fbo)) = &self.output[0] {
+            copy_fbo(self.fbo, *dst_fbo, self.dim);
         }
     }
 
     pub fn swap(&mut self) {
         self.output.swap(0, 1);
         if self.output[0].is_none() {
-            self.output[0] = Some(create_render_target_rgb8(self.dim.0, self.dim.1, 1));
+            let (target, dst_fbo) = create_render_target_rgb8(self.dim.0, self.dim.1, 1);
+            if let Some((_, src_fbo)) = &self.output[1] {
+                copy_fbo(*src_fbo, dst_fbo, self.dim);
+            }
+            self.output[0] = Some((target, dst_fbo));
         }
     }
 
@@ -112,11 +102,11 @@ impl MSRenderTarget {
     }
 
     pub fn output(&self) -> RenderTarget {
-        self.output[0].clone().unwrap()
+        self.output[0].as_ref().unwrap().0.clone()
     }
 
     pub fn old(&self) -> RenderTarget {
-        self.output[1].clone().unwrap()
+        self.output[1].as_ref().unwrap().0.clone()
     }
 }
 
