@@ -2335,7 +2335,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 [[package]]
 name = "macroquad"
 version = "0.4.16"
-source = "git+https://github.com/TeamFlos/prpr-macroquad?rev=b1aa489#b1aa489b5a0a6603be476eb409b3efc1f1785c3e"
+source = "git+https://github.com/TeamFlos/prpr-macroquad?rev=35b12f2#35b12f27872fa61a6b5e8c7cb898c3c7b845a6a6"
 dependencies = [
  "fontdue",
  "glam 0.30.10",
@@ -2348,7 +2348,7 @@ dependencies = [
 [[package]]
 name = "macroquad_macro"
 version = "0.1.8"
-source = "git+https://github.com/TeamFlos/prpr-macroquad?rev=b1aa489#b1aa489b5a0a6603be476eb409b3efc1f1785c3e"
+source = "git+https://github.com/TeamFlos/prpr-macroquad?rev=35b12f2#35b12f27872fa61a6b5e8c7cb898c3c7b845a6a6"
 
 [[package]]
 name = "malloc_buf"
@@ -2426,7 +2426,7 @@ checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 [[package]]
 name = "miniquad"
 version = "0.4.10"
-source = "git+https://github.com/TeamFlos/prpr-miniquad?rev=f11815a#f11815aa8ecedd27e79bebeb72b809fa1788c319"
+source = "git+https://github.com/TeamFlos/prpr-miniquad?rev=930ca72#930ca72528996c6286c18db99435d9a71cfe9045"
 dependencies = [
  "hms-opengtx-binding",
  "jni 0.21.1",
