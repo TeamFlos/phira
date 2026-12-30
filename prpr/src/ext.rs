@@ -204,9 +204,48 @@ pub fn nalgebra_to_glm(mat: &Matrix) -> Mat4 {
     ])
 }
 
+/// Returns the physical framebuffer size in pixels.
+///
+/// Unlike `macroquad::window::screen_width`/`screen_height`, this is not
+/// divided by `dpi_scale()`, matching OpenGL viewport/scissor coordinates and
+/// raw miniquad mouse/touch events.
+#[inline]
+pub fn screen_size() -> (f32, f32) {
+    miniquad::window::screen_size()
+}
+
+/// Returns the mouse position in physical framebuffer pixels.
+///
+/// `macroquad::input::mouse_position()` divides by `dpi_scale()`, whereas
+/// miniquad event callbacks and `macroquad::input::touches()` report raw
+/// framebuffer pixels.
+#[inline]
+pub fn mouse_position_physical() -> (f32, f32) {
+    let (x, y) = mouse_position();
+    let scale = miniquad::window::dpi_scale();
+    (x * scale, y * scale)
+}
+
+pub(crate) fn viewport_from_gl(quad_gl: &QuadGl, ctx: &dyn miniquad::RenderingBackend) -> (i32, i32, i32, i32) {
+    quad_gl.get_viewport_raw().unwrap_or_else(|| {
+        let (w, h) = quad_gl
+            .get_active_render_pass()
+            .map(|pass| {
+                let tex = ctx.render_pass_texture(pass);
+                let (w, h) = ctx.texture_size(tex);
+                (w as i32, h as i32)
+            })
+            .unwrap_or_else(|| {
+                let (w, h) = screen_size();
+                (w as i32, h as i32)
+            });
+        (0, 0, w, h)
+    })
+}
+
 pub fn get_viewport() -> (i32, i32, i32, i32) {
     let gl = unsafe { get_internal_gl() };
-    gl.quad_gl.get_viewport()
+    viewport_from_gl(gl.quad_gl, gl.quad_context)
 }
 
 #[inline]

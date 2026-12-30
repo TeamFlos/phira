@@ -35,7 +35,8 @@ const WIDTH: f32 = 1.6;
 const CHAT_ENABLED: bool = cfg!(feature = "chat");
 
 fn screen_size() -> (u32, u32) {
-    (screen_width() as u32, screen_height() as u32)
+    let (w, h) = prpr::ext::screen_size();
+    (w as u32, h as u32)
 }
 
 struct Message {

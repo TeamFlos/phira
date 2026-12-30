@@ -791,7 +791,7 @@ impl Emitter {
 
         ctx.apply_pipeline(&self.pipeline);
         // This is made
-        let (x, y, w, h) = quad_gl.get_viewport();
+        let (x, y, w, h) = crate::ext::viewport_from_gl(quad_gl, ctx);
         ctx.apply_viewport(x, y, w, h);
     }
 
@@ -807,7 +807,7 @@ impl Emitter {
             }
 
             ctx.apply_pipeline(&self.post_processing_pipeline);
-            let (x, y, w, h) = quad_gl.get_viewport();
+            let (x, y, w, h) = crate::ext::viewport_from_gl(quad_gl, ctx);
             ctx.apply_viewport(x, y, w, h);
 
             ctx.apply_bindings(&self.post_processing_bindings);

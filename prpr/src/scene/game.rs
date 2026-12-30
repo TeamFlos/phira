@@ -364,7 +364,8 @@ impl GameScene {
     }
 
     fn touch_scale(&self) -> f32 {
-        (screen_width() / screen_height()) / self.res.aspect_ratio
+        let (w, h) = crate::ext::screen_size();
+        (w / h) / self.res.aspect_ratio
     }
 
     fn ui(&mut self, ui: &mut Ui, tm: &mut TimeManager) -> Result<()> {

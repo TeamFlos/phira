@@ -227,12 +227,12 @@ impl PlayerView {
         if let Some(scene) = game_scene {
             self.update_with_res(&mut scene.res);
             let r = ui.rect_to_global(r);
-            let vw = screen_width();
+            let (vw, vh) = prpr::ext::screen_size();
             let x = (r.x + 1.) / 2. * vw;
             let y = (r.y + ui.top) / 2. * vw;
             let w = r.w * vw / 2.;
             let h = r.h * vw / 2.;
-            let mut ui = Ui::new(ui.text_painter, Some((x as _, (screen_height() - y - h) as _, w as _, h as _)));
+            let mut ui = Ui::new(ui.text_painter, Some((x as _, (vh - y - h) as _, w as _, h as _)));
 
             push_camera_state();
             self.swap(scene);

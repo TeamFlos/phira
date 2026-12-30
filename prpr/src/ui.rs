@@ -29,7 +29,7 @@ pub use glyph_brush::ab_glyph::FontArc;
 
 use crate::{
     core::{Matrix, Point, Vector},
-    ext::{nalgebra_to_glm, semi_black, semi_white, source_of_image, RectExt, SafeTexture, ScaleType},
+    ext::{nalgebra_to_glm, screen_size, semi_black, semi_white, source_of_image, viewport_from_gl, RectExt, SafeTexture, ScaleType},
     judge::Judge,
     scene::{request_input, return_input, show_error, take_input},
 };
@@ -688,7 +688,10 @@ impl<'a> Ui<'a> {
             stencil: Some(0),
             color: None,
         });
-        let viewport = viewport.unwrap_or_else(|| (0, 0, screen_width() as i32, screen_height() as i32));
+        let viewport = viewport.unwrap_or_else(|| {
+            let (w, h) = screen_size();
+            (0, 0, w as i32, h as i32)
+        });
         Self {
             top: viewport.3 as f32 / viewport.2 as f32,
             viewport,
@@ -745,7 +748,7 @@ impl<'a> Ui<'a> {
     }
 
     fn set_tolerance(&mut self) {
-        let tol = 0.15 / (self.transform.transform_vector(&Vector::new(1., 0.)).norm() * screen_width() / 2.);
+        let tol = 0.15 / (self.transform.transform_vector(&Vector::new(1., 0.)).norm() * screen_size().0 / 2.);
         self.fill_options.tolerance = tol;
         self.stroke_options.tolerance = tol;
     }
@@ -898,7 +901,7 @@ impl<'a> Ui<'a> {
         let igl = unsafe { get_internal_gl() };
         let gl = igl.quad_gl;
         let rect = self.rect_to_global(rect);
-        let vp = gl.get_viewport();
+        let vp = viewport_from_gl(gl, igl.quad_context);
         let pt = (
             vp.0 as f32 + (rect.x + 1.) / 2. * vp.2 as f32,
             match gl.get_active_render_pass() {
@@ -907,7 +910,7 @@ impl<'a> Ui<'a> {
                     let target_height = igl.quad_context.texture_size(texture).1 as f32;
                     target_height - (vp.1 as f32 + ((rect.y + rect.h) * vp.2 as f32 / vp.3 as f32 + 1.) / 2. * vp.3 as f32)
                 }
-                None => (screen_height() - (vp.1 + vp.3) as f32) + (rect.y * vp.2 as f32 / vp.3 as f32 + 1.) / 2. * vp.3 as f32,
+                None => (screen_size().1 - (vp.1 + vp.3) as f32) + (rect.y * vp.2 as f32 / vp.3 as f32 + 1.) / 2. * vp.3 as f32,
             },
         );
 
