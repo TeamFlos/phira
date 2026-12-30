@@ -123,6 +123,7 @@ pub struct Data {
     pub message_check_time: Option<DateTime<Utc>>,
     pub language: Option<String>,
     pub theme: usize,
+    /// Persisted as a JSON tuple `(access_token, refresh_token)`; prefer named credential fields elsewhere.
     pub tokens: Option<(String, String)>,
     pub respacks: Vec<String>,
     pub respack_id: usize,

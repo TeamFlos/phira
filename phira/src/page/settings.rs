@@ -22,7 +22,7 @@ use prpr::{
     task::Task,
     ui::{DRectButton, Scroll, Slider, Ui, PREFER_REDUCED_MOTION, UI_SFX_VOLUME},
 };
-use prpr_l10n::{LanguageIdentifier, LANG_IDENTS, LANG_NAMES};
+use prpr_l10n::{LanguageIdentifier, FALLBACK_LANG, LANGS, LANG_IDENTS, LANG_NAMES};
 use reqwest::Url;
 use serde::Deserialize;
 use std::{
@@ -443,6 +443,7 @@ impl GeneralList {
                         .as_ref()
                         .and_then(|it| it.parse::<LanguageIdentifier>().ok())
                         .and_then(|ident| crate::selectable_langs().position(|id| LANG_IDENTS[id] == ident))
+                        .or_else(|| crate::selectable_langs().position(|id| LANGS[id] == FALLBACK_LANG))
                         .unwrap_or_default(),
                 ),
 
@@ -548,6 +549,7 @@ impl GeneralList {
         }
         if self.insecure_btn.touch(touch, t) {
             data.accept_invalid_cert ^= true;
+            crate::client::sync_client()?;
             return Ok(Some(true));
         }
         if self.enable_anys_btn.touch(touch, t) {
