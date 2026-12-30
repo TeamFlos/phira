@@ -352,7 +352,7 @@ impl Page for ResPackPage {
                     ui.fill_rect(r, (tex, r, ScaleType::Fit));
                     r.x += r.w * 1.8;
                     r.w *= mh.width() / tex.width();
-                    r.x -= r.w / 2.;
+                    r.x -= r.w / 2 me;
                     r.h = mh.height() / mh.width() * r.w;
                     r.y = y - r.h / 2.;
                     ui.fill_rect(r, (mh, r, ScaleType::Fit));
@@ -366,6 +366,31 @@ impl Page for ResPackPage {
                 let mut r = Rect::new(0.1, cr.y + 0.1, width, cr.h - 0.38);
                 let draw = |mut r: Rect, style: &NoteStyle, width: f32| {
                     let conv = |r: Rect, tex: &SafeTexture| Rect::new(r.x * tex.width(), r.y * tex.height(), r.w * tex.width(), r.h * tex.height());
+                    r.w = width;
+                    let r2 = ui.rect_to_global(r);
+                    draw_texture_ex(
+                        if pack.info.hold_repeat {
+                            **style.hold_body.as_ref().unwrap()
+                        } else {
+                            *style.hold
+                        },
+                        r2.x,
+                        r2.y,
+                        semi_white(ui.alpha),
+                        DrawTextureParams {
+                            source: Some({
+                                if pack.info.hold_repeat {
+                                    let hold_body = style.hold_body.as_ref().unwrap();
+                                    let w = hold_body.width();
+                                    Rect::new(0., 0., w, r2.h / width / 2. * w)
+                                } else {
+                                    conv(style.hold_body_rect(), &style.hold)
+                                }
+                            }),
+                            dest_size: Some(vec2(r2.w, r2.h)),
+                            ..Default::default()
+                        },
+                    );
                     let tr = conv(style.hold_tail_rect(), &style.hold);
                     let factor = if pack.info.hold_compact { 0.5 } else { 1. };
                     let h = tr.h / tr.w * width;
@@ -397,31 +422,6 @@ impl Page for ResPackPage {
                             ..Default::default()
                         },
                     );
-                    r.w = width;
-                    let r2 = ui.rect_to_global(r);
-                    draw_texture_ex(
-                        if pack.info.hold_repeat {
-                            **style.hold_body.as_ref().unwrap()
-                        } else {
-                            *style.hold
-                        },
-                        r2.x,
-                        r2.y,
-                        semi_white(ui.alpha),
-                        DrawTextureParams {
-                            source: Some({
-                                if pack.info.hold_repeat {
-                                    let hold_body = style.hold_body.as_ref().unwrap();
-                                    let w = hold_body.width();
-                                    Rect::new(0., 0., w, r2.h / width / 2. * w)
-                                } else {
-                                    conv(style.hold_body_rect(), &style.hold)
-                                }
-                            }),
-                            dest_size: Some(vec2(r2.w, r2.h)),
-                            ..Default::default()
-                        },
-                    )
                 };
                 draw(r, &pack.note_style, width);
                 r.x += width + 0.04;
