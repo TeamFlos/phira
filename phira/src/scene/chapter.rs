@@ -14,7 +14,7 @@ use macroquad::prelude::*;
 use prpr::{
     config::Mods,
     core::BOLD_FONT,
-    ext::{semi_black, semi_white, RectExt, SafeTexture},
+    ext::{semi_black, semi_white, RectExt},
     info::ChartInfo,
     scene::{NextScene, Scene},
     time::TimeManager,
@@ -70,7 +70,7 @@ struct SongInfo {
 struct ChartInstance {
     id: String,
     info: SongInfo,
-    illu: SafeTexture,
+    illu: Texture2D,
     btn: DRectButton,
 }
 
@@ -78,8 +78,8 @@ pub struct ChapterScene {
     id: String,
 
     icons: Arc<Icons>,
-    rank_icons: [SafeTexture; 8],
-    cover: SafeTexture,
+    rank_icons: [Texture2D; 8],
+    cover: Texture2D,
 
     btn_back: RectButton,
 
@@ -102,7 +102,7 @@ impl ChapterScene {
     const HEIGHT: f32 = 0.3;
     const PAD: f32 = 0.05;
 
-    pub async fn new(id: String, icons: Arc<Icons>, rank_icons: [SafeTexture; 8], cover: SafeTexture) -> Result<Self> {
+    pub async fn new(id: String, icons: Arc<Icons>, rank_icons: [Texture2D; 8], cover: Texture2D) -> Result<Self> {
         let songs = match id.as_str() {
             "c1" => vec!["snow", "jumping23"],
             _ => vec![],
@@ -282,10 +282,10 @@ impl Scene for ChapterScene {
         let t = tm.now() as f32;
 
         let r = ui.screen_rect();
-        ui.fill_rect(r, (Texture2D::clone(&self.cover), r));
+        ui.fill_rect(r, (&self.cover, r));
         ui.fill_rect(r, semi_black(0.3));
         let r = ui.back_rect();
-        ui.fill_rect(r, (Texture2D::clone(&self.icons.back), r));
+        ui.fill_rect(r, (&self.icons.back, r));
         self.btn_back.set(ui, r);
 
         use crate::resource::L10N_LOCAL;
@@ -333,7 +333,7 @@ impl Scene for ChapterScene {
                 for chart in &mut self.charts {
                     let r = Rect::new(-Self::WIDTH / 2., y - Self::HEIGHT / 2., Self::WIDTH, Self::HEIGHT);
                     chart.btn.render_shadow(ui, r, t, |ui, path| {
-                        ui.fill_path(&path, (Texture2D::clone(&chart.illu), r));
+                        ui.fill_path(&path, (&chart.illu, r));
                         ui.fill_path(&path, semi_black(0.4));
                         let mut t = ui
                             .text(&chart.info.levels[self.diff as usize].level)

@@ -29,7 +29,7 @@ pub use glyph_brush::ab_glyph::FontArc;
 
 use crate::{
     core::{Matrix, Point, Vector},
-    ext::{nalgebra_to_glm, screen_size, semi_black, semi_white, source_of_image, viewport_from_gl, RectExt, SafeTexture, ScaleType},
+    ext::{nalgebra_to_glm, screen_size, semi_black, semi_white, source_of_image, viewport_from_gl, RectExt, ScaleType},
     judge::Judge,
     scene::{request_input, return_input, show_error, take_input},
 };
@@ -1157,7 +1157,7 @@ impl<'a> Ui<'a> {
         (width, sh)
     }
 
-    pub fn avatar(&mut self, cx: f32, cy: f32, r: f32, t: f32, avatar: Result<Option<SafeTexture>, SafeTexture>) -> Rect {
+    pub fn avatar(&mut self, cx: f32, cy: f32, r: f32, t: f32, avatar: Result<Option<Texture2D>, Texture2D>) -> Rect {
         rounded_rect_shadow(
             self,
             Rect::new(cx - r, cy - r, r * 2., r * 2.),
@@ -1169,7 +1169,7 @@ impl<'a> Ui<'a> {
         let rect = Rect::new(cx - r, cy - r, r * 2., r * 2.);
         match avatar {
             Ok(Some(avatar)) => {
-                self.fill_circle(cx, cy, r, (Texture2D::clone(&*avatar), rect));
+                self.fill_circle(cx, cy, r, (avatar, rect));
             }
             Ok(None) => {
                 self.loading(
@@ -1186,7 +1186,7 @@ impl<'a> Ui<'a> {
             }
             Err(icon) => {
                 self.fill_circle(cx, cy, r, semi_black(0.2));
-                self.fill_circle(cx, cy, r, (Texture2D::clone(&*icon), rect.feather(-0.025), ScaleType::CropCenter, WHITE));
+                self.fill_circle(cx, cy, r, (icon, rect.feather(-0.025), ScaleType::CropCenter, WHITE));
             }
         }
         self.stroke_circle(cx, cy, r, 0.004, WHITE);

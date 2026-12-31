@@ -14,7 +14,7 @@ use core::f32;
 use macroquad::prelude::*;
 use prpr::{
     core::{Tweenable, BOLD_FONT},
-    ext::{semi_black, RectExt, SafeTexture},
+    ext::{semi_black, RectExt},
     scene::{show_message, NextScene},
     ui::{button_hit, button_hit_large, DRectButton, LongTouchState, Scroll, Ui},
 };
@@ -108,7 +108,7 @@ pub struct ChartsView {
     fader: Fader,
 
     icons: Arc<Icons>,
-    rank_icons: [SafeTexture; 8],
+    rank_icons: [Texture2D; 8],
 
     back_fade_in: Option<(u32, f32)>,
 
@@ -134,7 +134,7 @@ pub struct ChartsView {
 }
 
 impl ChartsView {
-    pub fn new(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Self {
+    pub fn new(icons: Arc<Icons>, rank_icons: [Texture2D; 8]) -> Self {
         Self {
             scroll: Scroll::new(),
             fader: Fader::new().with_distance(0.06),
@@ -587,7 +587,7 @@ impl ChartsView {
                                             .draw_using(&BOLD_FONT);
                                     }
                                 } else {
-                                    ui.fill_path(&path, (Texture2D::clone(&self.icons.r#abstract), r));
+                                    ui.fill_path(&path, (&self.icons.r#abstract, r));
                                     ui.fill_path(&path, semi_black(0.2));
                                     let ct = r.center();
                                     use crate::page::coll::{tl as page_tl, L10N_LOCAL};
@@ -615,7 +615,7 @@ impl ChartsView {
                 let p = if transit.back { p } else { 1. - p };
                 let r = Rect::tween(&fr, &ui.screen_rect(), p);
                 let path = r.rounded(0.02 * (1. - p));
-                ui.fill_path(&path, (Texture2D::clone(&transit.chart.illu.texture.1), r.feather(0.01 * (1. - p))));
+                ui.fill_path(&path, (&transit.chart.illu.texture.1, r.feather(0.01 * (1. - p))));
                 ui.fill_path(&path, semi_black(0.55));
             }
         }

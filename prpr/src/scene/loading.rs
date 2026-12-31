@@ -2,7 +2,7 @@ use super::{draw_background, ending::RecordUpdateState, game::GameMode, GameScen
 use crate::{
     config::Config,
     core::{Resource, BOLD_FONT},
-    ext::{poll_future, semi_black, semi_white, LocalTask, RectExt, SafeTexture, BLACK_TEXTURE},
+    ext::{poll_future, semi_black, semi_white, LocalTask, RectExt, BLACK_TEXTURE},
     fs::FileSystem,
     info::ChartInfo,
     judge::Judge,
@@ -42,7 +42,7 @@ fn wait_time() -> f32 {
 }
 
 pub struct BasicPlayer {
-    pub avatar: Option<SafeTexture>,
+    pub avatar: Option<Texture2D>,
     pub id: i32,
     pub rks: f32,
     pub historic_best: u32,
@@ -50,8 +50,8 @@ pub struct BasicPlayer {
 
 pub struct LoadingScene {
     info: ChartInfo,
-    background: SafeTexture,
-    illustration: SafeTexture,
+    background: Texture2D,
+    illustration: Texture2D,
     pub load_task: LocalTask<Result<GameScene>>,
     next_scene: Option<NextScene>,
     finish_time: f32,
@@ -63,7 +63,7 @@ pub struct LoadingScene {
 }
 
 impl LoadingScene {
-    pub async fn load(fs: &mut dyn FileSystem, path: &str) -> Result<(SafeTexture, SafeTexture, Color)> {
+    pub async fn load(fs: &mut dyn FileSystem, path: &str) -> Result<(Texture2D, Texture2D, Color)> {
         let image = image::load_from_memory(&fs.load_file(path).await?).context("Failed to decode image")?;
         let (w, h) = (image.width(), image.height());
         let size = w as usize * h as usize;
@@ -79,13 +79,12 @@ impl LoadingScene {
             blurred.push(255);
         }
         Ok((
-            Texture2D::from_rgba8(w as _, h as _, &image.into_rgba8()).into(),
+            Texture2D::from_rgba8(w as _, h as _, &image.into_rgba8()),
             Texture2D::from_image(&Image {
                 width: w as _,
                 height: h as _,
                 bytes: blurred,
-            })
-            .into(),
+            }),
             Color::from_rgba(color.r, color.g, color.b, 255),
         ))
     }
@@ -101,7 +100,7 @@ impl LoadingScene {
         update_fn: Option<UpdateFn>,
         save_fn: Option<SaveFn>,
 
-        preloaded: Option<(SafeTexture, SafeTexture, Color)>,
+        preloaded: Option<(Texture2D, Texture2D, Color)>,
     ) -> Result<Self> {
         let (background, theme_color) = match preloaded {
             Some((ill, bg, color)) => (Some((ill, bg)), color),
@@ -212,7 +211,7 @@ impl Scene for LoadingScene {
             rounded_rect_shadow(ui, r, &config);
             clip_rounded_rect(ui, r, config.radius, |ui| {
                 ui.fill_rect(r, Color { a: 0.6, ..self.theme_color });
-                ui.fill_rect(ir, (Texture2D::clone(&*self.illustration), ir));
+                ui.fill_rect(ir, (&self.illustration, ir));
                 ui.fill_rect(ir, (semi_black(0.5), (ir.x, ir.bottom()), Color::default(), (ir.x, ir.y)));
             });
 

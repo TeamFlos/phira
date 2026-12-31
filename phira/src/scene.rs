@@ -31,11 +31,12 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
+use macroquad::prelude::Texture2D;
 use once_cell::sync::{Lazy, OnceCell};
 use prpr::{
     config::Mods,
     core::{BOLD_FONT, PGR_FONT},
-    ext::{open_url, semi_white, unzip_into, RectExt, SafeTexture},
+    ext::{open_url, semi_white, unzip_into, RectExt},
     fs::{self, FileSystem},
     info::{ChartFormat, ChartInfo},
     parse::ParseWarnings,
@@ -58,8 +59,8 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 thread_local! {
-    pub static TEX_BACKGROUND: RefCell<Option<SafeTexture>> = const { RefCell::new(None) };
-    pub static TEX_ICON_BACK: RefCell<Option<SafeTexture>> = const { RefCell::new(None) };
+    pub static TEX_BACKGROUND: RefCell<Option<Texture2D>> = const { RefCell::new(None) };
+    pub static TEX_ICON_BACK: RefCell<Option<Texture2D>> = const { RefCell::new(None) };
 }
 
 pub static ASSET_CHART_INFO: Lazy<Mutex<Option<ChartInfo>>> = Lazy::new(Mutex::default);
@@ -366,7 +367,7 @@ pub fn render_ldb<'a>(
     rt: f32,
     scroll: &mut Scroll,
     fader: &mut Fader,
-    icon_user: &SafeTexture,
+    icon_user: &Texture2D,
     iter: Option<impl Iterator<Item = LdbDisplayItem<'a>>>,
 ) {
     use macroquad::prelude::*;

@@ -21,7 +21,7 @@ use image::DynamicImage;
 use macroquad::prelude::*;
 use prpr::{
     core::BOLD_FONT,
-    ext::{open_url, screen_aspect, semi_black, semi_white, RectExt, SafeTexture, ScaleType},
+    ext::{open_url, screen_aspect, semi_black, semi_white, RectExt, ScaleType, TextureExt},
     info::ChartInfo,
     scene::{show_error, NextScene},
     task::Task,
@@ -77,8 +77,8 @@ pub struct HomePage {
     board_task: Option<Task<Result<Option<DynamicImage>>>>,
     board_last_time: f32,
     board_last: Option<String>,
-    board_tex_last: Option<SafeTexture>,
-    board_tex: Option<SafeTexture>,
+    board_tex_last: Option<Texture2D>,
+    board_tex: Option<Texture2D>,
     board_dir: bool,
 
     has_new_task: Option<Task<Result<bool>>>,
@@ -95,7 +95,7 @@ pub struct HomePage {
     char_last_illu: Option<String>,
     char_last_user_id: Option<i32>,
     char_fetch_task: Option<Task<Result<Character>>>,
-    char_illu: Option<SafeTexture>,
+    char_illu: Option<Texture2D>,
     char_illu_task: Option<Task<Result<DynamicImage>>>,
     // progress of character screen
     char_screen_p: Anim<f32>,
@@ -305,7 +305,7 @@ impl HomePage {
                         let p = (t - self.board_last_time) / BOARD_TRANSIT_TIME;
                         if p > 1. {
                             self.board_tex_last = None;
-                            ui.fill_path(&path, (Texture2D::clone(cur), r));
+                            ui.fill_path(&path, (cur, r));
                         } else if let Some(last) = &self.board_tex_last {
                             let (cur, last) = if self.board_dir { (last, cur) } else { (cur, last) };
                             let p = 1. - (1. - p).powi(3);
@@ -313,20 +313,20 @@ impl HomePage {
                             clip_rounded_rect(ui, r, rad, |ui| {
                                 let mut nr = r;
                                 nr.h = r.h * (1. - p);
-                                ui.fill_rect(nr, (Texture2D::clone(last), nr));
+                                ui.fill_rect(nr, (last, nr));
 
                                 nr.h = r.h * p;
                                 nr.y = r.bottom() - nr.h;
-                                ui.fill_rect(nr, (Texture2D::clone(cur), nr));
+                                ui.fill_rect(nr, (cur, nr));
                             });
                         } else {
-                            ui.fill_path(&path, (Texture2D::clone(cur), r, ScaleType::CropCenter, semi_white(p)));
+                            ui.fill_path(&path, (cur, r, ScaleType::CropCenter, semi_white(p)));
                         }
                     }
                     ui.fill_path(&path, (semi_black(0.7), (r.x, r.y), Color::default(), (r.x + 0.6, r.y)));
                     ui.text(tl!("play")).pos(r.x + pad, r.y + pad).draw();
                     let r = Rect::new(r.x + 0.02, r.bottom() - 0.18, 0.17, 0.17);
-                    ui.fill_rect(r, (Texture2D::clone(&self.icons.play), r, ScaleType::Fit, semi_white(0.6)));
+                    ui.fill_rect(r, (&self.icons.play, r, ScaleType::Fit, semi_white(0.6)));
                 });
                 top + 0.03
             })
@@ -354,10 +354,10 @@ impl HomePage {
         let mat = self.btn_other_3d.now(ui, Rect::new(0., top - 0.4, 0.83, 0.23), t);
         ui.with_gl(mat, |ui| {
             let r = Rect::new(0., top, 0.38, 0.23);
-            text_and_icon(s, ui, r, &mut self.btn_event, tl!("event"), Texture2D::clone(&self.icons.medal));
+            text_and_icon(s, ui, r, &mut self.btn_event, tl!("event"), &self.icons.medal);
 
             let r = Rect::new(r.right() + 0.02, top, 0.29, 0.23);
-            text_and_icon(s, ui, r, &mut self.btn_respack, tl!("respack"), Texture2D::clone(&self.icons.respack));
+            text_and_icon(s, ui, r, &mut self.btn_respack, tl!("respack"), &self.icons.respack);
 
             let lf = r.right() + 0.02;
 
@@ -366,7 +366,7 @@ impl HomePage {
                 self.btn_msg.render_shadow(ui, r, t, |ui, path| {
                     ui.fill_path(&path, semi_black(0.4));
                     let r = r.feather(-0.01);
-                    ui.fill_rect(r, (Texture2D::clone(&self.icons.msg), r, ScaleType::Fit));
+                    ui.fill_rect(r, (&self.icons.msg, r, ScaleType::Fit));
                     if self.has_new {
                         let pad = 0.007;
                         ui.fill_circle(r.right() - pad, r.y + pad, 0.01, RED);
@@ -377,7 +377,7 @@ impl HomePage {
                 self.btn_settings.render_shadow(ui, r, t, |ui, path| {
                     ui.fill_path(&path, semi_black(0.4));
                     let r = r.feather(0.004);
-                    ui.fill_rect(r, (Texture2D::clone(&self.icons.settings), r, ScaleType::Fit));
+                    ui.fill_rect(r, (&self.icons.settings, r, ScaleType::Fit));
                 });
             });
         });
@@ -619,7 +619,7 @@ impl Page for HomePage {
                     }
                     Ok(image) => {
                         if let Some(image) = image {
-                            let tex: SafeTexture = image.into();
+                            let tex = Texture2D::from_dynamic_image(image);
                             self.board_tex_last = self.board_tex.replace(tex);
                             self.board_dir = random();
                         }
@@ -703,8 +703,8 @@ impl Page for HomePage {
                     }
                     Ok(image) => {
                         self.char_appear_p.goto(1., t, 0.5);
-                        let tex: SafeTexture = image.into();
-                        self.char_illu = Some(tex.with_mipmap());
+                        let tex = Texture2D::from_dynamic_image(image).with_mipmap();
+                        self.char_illu = Some(tex);
                     }
                 }
                 self.char_illu_task = None;
@@ -746,7 +746,7 @@ impl Page for HomePage {
                 let p = self.char_appear_p.now(t);
                 let (ox, oy, ow, oh) = self.character.illu_adjust;
                 let r = Rect::new(r.x + ox, r.y + (1. - p) * 0.05 + oy, r.w + ow, r.h + oh);
-                ui.fill_rect(ui.screen_rect(), (Texture2D::clone(illu), r, ScaleType::CropCenter, semi_white(p)));
+                ui.fill_rect(ui.screen_rect(), (illu, r, ScaleType::CropCenter, semi_white(p)));
             }
             self.char_btn.set(ui, r);
 

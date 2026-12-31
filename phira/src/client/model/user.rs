@@ -4,9 +4,9 @@ use anyhow::Result;
 use bitflags::bitflags;
 use chrono::{DateTime, Utc};
 use image::DynamicImage;
-use macroquad::prelude::Color;
+use macroquad::prelude::{Color, Texture2D};
 use once_cell::sync::Lazy;
-use prpr::{ext::SafeTexture, task::Task};
+use prpr::{ext::TextureExt, task::Task};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex;
@@ -136,7 +136,7 @@ impl User {
 
 type UserTask = Task<Result<Option<DynamicImage>>>;
 type UserTaskMap = HashMap<i32, UserTask>;
-type UserResult = (String, Color, Option<Option<SafeTexture>>);
+type UserResult = (String, Color, Option<Option<Texture2D>>);
 type UserResultMap = HashMap<i32, UserResult>;
 
 static TASKS: Lazy<Mutex<UserTaskMap>> = Lazy::new(Mutex::default);
@@ -187,7 +187,7 @@ impl UserManager {
         }
     }
 
-    pub fn get_avatar(id: i32) -> Option<Option<SafeTexture>> {
+    pub fn get_avatar(id: i32) -> Option<Option<Texture2D>> {
         let mut guard = TASKS.blocking_lock();
         if let Some(task) = guard.get_mut(&id) {
             if let Some(result) = task.take() {
@@ -197,7 +197,7 @@ impl UserManager {
                         guard.remove(&id);
                     }
                     Ok(image) => {
-                        RESULTS.blocking_lock().get_mut(&id).unwrap().2 = Some(image.map(|it| SafeTexture::from(it).with_mipmap()));
+                        RESULTS.blocking_lock().get_mut(&id).unwrap().2 = Some(image.map(|it| Texture2D::from_dynamic_image(it).with_mipmap()));
                     }
                 }
             }
@@ -207,7 +207,7 @@ impl UserManager {
         RESULTS.blocking_lock().get(&id).and_then(|it| it.2.clone())
     }
 
-    pub fn opt_avatar(id: i32, tex: &SafeTexture) -> Result<Option<SafeTexture>, SafeTexture> {
+    pub fn opt_avatar(id: i32, tex: &Texture2D) -> Result<Option<Texture2D>, Texture2D> {
         Self::get_avatar(id).map(|it| it.ok_or_else(|| tex.clone())).transpose()
     }
 }

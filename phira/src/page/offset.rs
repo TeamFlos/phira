@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use macroquad::prelude::*;
 use prpr::{
     core::{ParticleEmitter, ResourcePack, NOTE_WIDTH_RATIO_BASE},
-    ext::{create_audio_manger, semi_black, RectExt, SafeTexture, ScaleType},
+    ext::{create_audio_manger, semi_black, RectExt, ScaleType},
     time::TimeManager,
     ui::{Slider, Ui},
 };
@@ -22,8 +22,8 @@ pub struct OffsetPage {
     tm: TimeManager,
     cali_last: bool,
 
-    click: SafeTexture,
-    _hit_fx: SafeTexture,
+    click: Texture2D,
+    _hit_fx: Texture2D,
     emitter: ParticleEmitter,
     color: Color,
 
@@ -174,7 +174,7 @@ impl Page for OffsetPage {
                 let w = NOTE_WIDTH_RATIO_BASE as f32 * config.note_scale * 2.;
                 let h = w * self.click.height() / self.click.width();
                 let r = Rect::new(ct.0 - w / 2., ny, w, h);
-                ui.fill_rect(r, (Texture2D::clone(&self.click), r, ScaleType::Fit));
+                ui.fill_rect(r, (&self.click, r, ScaleType::Fit));
                 self.cali_last = true;
             } else {
                 if self.cali_last {

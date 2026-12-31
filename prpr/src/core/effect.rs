@@ -186,10 +186,6 @@ impl Effect {
     }
 }
 
-impl Drop for Effect {
-    fn drop(&mut self) {}
-}
-
 const VERTEX_SHADER: &str = r#"#version 100
 attribute vec3 position;
 attribute vec2 texcoord;

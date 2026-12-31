@@ -12,7 +12,7 @@ use phira_mp_common::{RoomId, RoomState};
 use prpr::{
     config::Mods,
     core::{Smooth, Tweenable},
-    ext::{poll_future, semi_black, semi_white, LocalTask, RectExt, SafeTexture},
+    ext::{poll_future, semi_black, semi_white, LocalTask, RectExt},
     info::ChartInfo,
     scene::{request_input, return_input, show_error, show_message, take_input, GameMode, NextScene},
     task::Task,
@@ -109,11 +109,11 @@ pub struct MPPanel {
     user_list_btn: DRectButton,
     user_list_p: Smooth<f32>,
     user_list_scroll: Scroll,
-    icon_user: SafeTexture,
+    icon_user: Texture2D,
 }
 
 impl MPPanel {
-    pub fn new(icon_user: SafeTexture) -> Self {
+    pub fn new(icon_user: Texture2D) -> Self {
         Self {
             client: None,
 

@@ -12,7 +12,7 @@ use crate::{
     bin::BinaryReader,
     config::{Config, Mods},
     core::{copy_fbo, BadNote, Chart, ChartExtra, Effect, Point, Resource, UIElement, Vector, PGR_FONT},
-    ext::{parse_time, screen_aspect, semi_white, RectExt, SafeTexture, ScaleType},
+    ext::{parse_time, screen_aspect, semi_white, RectExt, ScaleType},
     fs::FileSystem,
     info::{ChartFormat, ChartInfo},
     judge::Judge,
@@ -240,8 +240,8 @@ impl GameScene {
         mut config: Config,
         mut fs: Box<dyn FileSystem>,
         player: Option<BasicPlayer>,
-        background: SafeTexture,
-        illustration: SafeTexture,
+        background: Texture2D,
+        illustration: Texture2D,
         upload_fn: Option<UploadFn>,
         update_fn: Option<UpdateFn>,
         save_fn: Option<SaveFn>,
@@ -573,7 +573,7 @@ impl GameScene {
             );
             let r = Rect::new(0., o, 0., 0.).feather(s);
             let disabled_color = semi_white(res.alpha * 0.4);
-            ui.fill_rect(r, (Texture2D::clone(&res.icon_retry), r.feather(0.02), ScaleType::Fit, if no_retry { disabled_color } else { c }));
+            ui.fill_rect(r, (&res.icon_retry, r.feather(0.02), ScaleType::Fit, if no_retry { disabled_color } else { c }));
             draw_texture_ex(
                 &res.icon_resume,
                 s + w,

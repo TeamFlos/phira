@@ -3,7 +3,8 @@ use crate::icons::Icons;
 use anyhow::Result;
 use logos::Logos;
 use macroquad::prelude::Rect;
-use prpr::ext::{JoinToString, RectExt, SafeTexture};
+use macroquad::prelude::Texture2D;
+use prpr::ext::{JoinToString, RectExt};
 use serde::{
     de::{value::MapDeserializer, DeserializeOwned, Visitor},
     Deserialize,
@@ -439,7 +440,7 @@ pub fn constant(val: f32) -> Expr {
     Box::new(RawExpr::Literal(val))
 }
 
-pub fn take_element(icons: &Arc<Icons>, rank_icons: &[SafeTexture; 8], lexer: &mut Lexer) -> Result<Option<Box<dyn Element>>, String> {
+pub fn take_element(icons: &Arc<Icons>, rank_icons: &[Texture2D; 8], lexer: &mut Lexer) -> Result<Option<Box<dyn Element>>, String> {
     let Some(nxt) = lexer.next() else { return Ok(None) };
     let Token::Ident(ty) = nxt? else {
         bail!("expected element");
@@ -475,7 +476,7 @@ pub enum TopLevel {
     EndIf,
 }
 
-pub fn take_top_level(icons: &Arc<Icons>, rank_icons: &[SafeTexture; 8], lexer: &mut Lexer) -> Result<Option<TopLevel>, String> {
+pub fn take_top_level(icons: &Arc<Icons>, rank_icons: &[Texture2D; 8], lexer: &mut Lexer) -> Result<Option<TopLevel>, String> {
     let Some(nxt) = lexer.peek() else { return Ok(None) };
     Ok(match nxt {
         Ok(Token::Global) => {
@@ -518,7 +519,7 @@ pub fn take_top_level(icons: &Arc<Icons>, rank_icons: &[SafeTexture; 8], lexer: 
     })
 }
 
-pub fn parse_uml(s: &str, icons: &Arc<Icons>, rank_icons: &[SafeTexture; 8]) -> Result<Uml, String> {
+pub fn parse_uml(s: &str, icons: &Arc<Icons>, rank_icons: &[Texture2D; 8]) -> Result<Uml, String> {
     let mut lexer = Token::lexer(s).peekable();
     let mut elements = Vec::new();
     let mut global_defs = Vec::new();

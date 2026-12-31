@@ -1,6 +1,6 @@
 use super::{chart::ChartSettings, object::CtrlObject, Anim, AnimFloat, BpmList, Matrix, Note, Object, Point, RenderConfig, Resource, Vector};
 use crate::{
-    ext::{get_viewport, NotNanExt, SafeTexture},
+    ext::{get_viewport, NotNanExt},
     judge::JudgeStatus,
     ui::Ui,
 };
@@ -40,18 +40,18 @@ impl UIElement {
 
 pub struct GifFrames {
     /// time of each frame in milliseconds
-    frames: Vec<(u128, SafeTexture)>,
+    frames: Vec<(u128, Texture2D)>,
     /// milliseconds
     total_time: u128,
 }
 
 impl GifFrames {
-    pub fn new(frames: Vec<(u128, SafeTexture)>) -> Self {
+    pub fn new(frames: Vec<(u128, Texture2D)>) -> Self {
         let total_time = frames.iter().map(|(time, _)| *time).sum();
         Self { frames, total_time }
     }
 
-    pub fn get_time_frame(&self, time: u128) -> &SafeTexture {
+    pub fn get_time_frame(&self, time: u128) -> &Texture2D {
         let mut time = time % self.total_time;
         for (t, frame) in &self.frames {
             if time < *t {
@@ -62,7 +62,7 @@ impl GifFrames {
         &self.frames.last().unwrap().1
     }
 
-    pub fn get_prog_frame(&self, prog: f32) -> &SafeTexture {
+    pub fn get_prog_frame(&self, prog: f32) -> &Texture2D {
         let time = (prog * self.total_time as f32) as u128;
         self.get_time_frame(time)
     }
@@ -76,7 +76,7 @@ impl GifFrames {
 pub enum JudgeLineKind {
     #[default]
     Normal,
-    Texture(SafeTexture, String),
+    Texture(Texture2D, String),
     TextureGif(Anim<f32>, GifFrames, String),
     Text(Anim<String>),
     Paint(Anim<f32>, RefCell<(Option<RenderPass>, bool)>),

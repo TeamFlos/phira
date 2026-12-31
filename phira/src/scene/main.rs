@@ -15,7 +15,7 @@ use macroquad::prelude::*;
 use once_cell::sync::Lazy;
 use prpr::{
     core::ResPackInfo,
-    ext::{unzip_into, RectExt, SafeTexture, ScaleType},
+    ext::{unzip_into, RectExt, ScaleType, TextureExt},
     info::ChartInfo,
     parse::ParseWarnings,
     scene::{return_file, show_error, show_message, take_file, NextScene, Scene, DIALOG},
@@ -60,9 +60,9 @@ pub struct MainScene {
 
     bgm: Option<Music>,
 
-    background: SafeTexture,
+    background: Texture2D,
     btn_back: RectButton,
-    icon_back: SafeTexture,
+    icon_back: Texture2D,
 
     pages: Vec<Box<dyn Page>>,
 
@@ -80,7 +80,7 @@ pub struct MainScene {
     icons: Arc<Icons>,
 
     mp_btn: RectButton,
-    mp_icon: SafeTexture,
+    mp_icon: Texture2D,
     mp_btn_pos: Vec2,
     mp_move: Option<(u64, Vec2, Vec2)>,
     mp_moved: bool,
@@ -142,8 +142,8 @@ impl MainScene {
         load_sfx!(UI_BTN_HITSOUND, "button.ogg");
         load_sfx!(UI_SWITCH_SOUND, "switch.ogg");
 
-        let background: SafeTexture = load_texture("background.jpg").await?.into();
-        let icon_back: SafeTexture = load_texture("back.png").await?.into();
+        let background: Texture2D = load_texture("background.jpg").await?;
+        let icon_back: Texture2D = load_texture("back.png").await?;
 
         TEX_BACKGROUND.with(|it| *it.borrow_mut() = Some(background));
         TEX_ICON_BACK.with(|it| *it.borrow_mut() = Some(icon_back));
@@ -154,7 +154,7 @@ impl MainScene {
     async fn new_inner(bgm: Option<Music>, fallback: FontArc) -> Result<Self> {
         let state = SharedState::new(fallback).await?;
         let icon_user = load_texture("user.png").await?;
-        MP_PANEL.with(|it| *it.borrow_mut() = Some(MPPanel::new(icon_user.into())));
+        MP_PANEL.with(|it| *it.borrow_mut() = Some(MPPanel::new(icon_user)));
         Ok(Self {
             state,
 
@@ -178,7 +178,7 @@ impl MainScene {
             icons: Arc::new(Icons::new().await?),
 
             mp_btn: RectButton::new(),
-            mp_icon: SafeTexture::from(load_texture("multiplayer.png").await?).with_mipmap(),
+            mp_icon: load_texture("multiplayer.png").await?.with_mipmap(),
             mp_btn_pos: (|| -> Result<Vec2> {
                 let s = std::fs::read_to_string(position_file()?)?;
                 let (x, y) = s.split_once(',').ok_or_else(|| anyhow!("invalid"))?;
@@ -761,7 +761,7 @@ impl Scene for MainScene {
 
         STRIPE_MATERIAL.set_uniform("time", ((tm.real_time() * 0.025) % (std::f64::consts::PI * 2.)) as f32);
         gl_use_material(&STRIPE_MATERIAL);
-        ui.fill_rect(ui.screen_rect(), (Texture2D::clone(&self.background), ui.screen_rect()));
+        ui.fill_rect(ui.screen_rect(), (&self.background, ui.screen_rect()));
         gl_use_default_material();
 
         let s = &mut self.state;
@@ -799,7 +799,7 @@ impl Scene for MainScene {
             } * r.h)
                 .clamp(0., r.h);
             let ir = Rect::new(r.x, r.y + dy, r.w, r.h);
-            ui.fill_rect(Rect::new(r.x, r.y + dy, r.w, r.h - dy), (Texture2D::clone(&self.icon_back), ir, ScaleType::Fit));
+            ui.fill_rect(Rect::new(r.x, r.y + dy, r.w, r.h - dy), (&self.icon_back, ir, ScaleType::Fit));
         }
 
         self.pages.last_mut().unwrap().render_top(ui, s)?;
@@ -812,7 +812,7 @@ impl Scene for MainScene {
             let r = Rect::new(self.mp_btn_pos.x, self.mp_btn_pos.y, 0., 0.).feather(r);
             self.mp_btn.set(ui, r);
             let r = r.feather(-0.02);
-            ui.fill_rect(r, (Texture2D::clone(&self.mp_icon), r));
+            ui.fill_rect(r, (&self.mp_icon, r));
 
             MP_PANEL.with(|it| {
                 if let Some(panel) = it.borrow_mut().as_mut() {

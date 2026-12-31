@@ -144,13 +144,43 @@ impl IntoShading for (Color, (f32, f32), Color, f32) {
     }
 }
 
+impl IntoShading for (&Texture2D, Rect) {
+    type Target = TextureShading;
+
+    #[inline]
+    fn into_shading(self) -> Self::Target {
+        (self.0, self.1, ScaleType::default(), WHITE).into_shading()
+    }
+}
+
+impl IntoShading for (&Texture2D, Rect, ScaleType) {
+    type Target = TextureShading;
+
+    #[inline]
+    fn into_shading(self) -> Self::Target {
+        (self.0, self.1, self.2, WHITE).into_shading()
+    }
+}
+
+impl IntoShading for (&Texture2D, Rect, ScaleType, Color) {
+    type Target = TextureShading;
+
+    fn into_shading(self) -> Self::Target {
+        let (tex, rect, scale_type, color) = self;
+        let source = source_of_image(tex, rect, scale_type).unwrap_or_else(|| Rect::new(0., 0., 1., 1.));
+        TextureShading {
+            texture: (tex.clone(), source, rect),
+            color,
+        }
+    }
+}
+
 impl IntoShading for (Texture2D, Rect) {
     type Target = TextureShading;
 
     #[inline]
     fn into_shading(self) -> Self::Target {
-        let (tex, rect) = self;
-        (tex, rect, ScaleType::default(), WHITE).into_shading()
+        (self.0, self.1, ScaleType::default(), WHITE).into_shading()
     }
 }
 
@@ -159,8 +189,7 @@ impl IntoShading for (Texture2D, Rect, ScaleType) {
 
     #[inline]
     fn into_shading(self) -> Self::Target {
-        let (tex, rect, scale_type) = self;
-        (tex, rect, scale_type, WHITE).into_shading()
+        (self.0, self.1, self.2, WHITE).into_shading()
     }
 }
 

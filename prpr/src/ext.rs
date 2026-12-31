@@ -19,7 +19,6 @@ use sasa::AudioManager;
 use serde::Deserialize;
 use std::{
     future::Future,
-    ops::Deref,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Poll, RawWaker, RawWakerVTable, Waker},
@@ -83,36 +82,6 @@ impl RectExt for Rect {
     }
 }
 
-static PENDING_TEXTURE_DELETIONS: Lazy<Mutex<Vec<Texture2D>>> = Lazy::new(|| Mutex::new(Vec::new()));
-
-/// Deletes all textures queued up by `SafeTexture` drops so far.
-///
-/// Dropping a `Texture2D` frees its GPU texture, which must happen on the
-/// thread owning the GL context, so `SafeTextureInner::drop` cannot drop
-/// it directly (it may run on any thread, e.g. when a background task drops
-/// the last `Arc`). Instead it queues the texture here, and this must be
-/// called periodically from the main (rendering) thread.
-pub fn flush_pending_texture_deletions() {
-    PENDING_TEXTURE_DELETIONS.lock().unwrap().clear();
-}
-
-/// Queues a texture for deletion on the main thread instead of deleting it
-/// immediately. See [`flush_pending_texture_deletions`].
-pub fn queue_texture_deletion(texture: Texture2D) {
-    PENDING_TEXTURE_DELETIONS.lock().unwrap().push(texture);
-}
-
-struct SafeTextureInner(Texture2D);
-impl Drop for SafeTextureInner {
-    fn drop(&mut self) {
-        // A `Texture2D` cannot be moved out of `&mut self`; clone the handle so
-        // the clone (now the last strong reference) gets dropped by the queue
-        // on the main thread.
-        queue_texture_deletion(self.0.clone());
-    }
-}
-
-pub struct SafeTexture(Arc<SafeTextureInner>);
 pub(crate) fn gl_tex_id(id: miniquad::TextureId) -> miniquad::gl::GLuint {
     #[cfg(target_vendor = "apple")]
     return match unsafe { get_internal_gl().quad_context.texture_raw_id(id) } {
@@ -126,16 +95,21 @@ pub(crate) fn gl_tex_id(id: miniquad::TextureId) -> miniquad::gl::GLuint {
     }
 }
 
-impl SafeTexture {
-    pub fn into_inner(self) -> Texture2D {
-        let arc = self.0;
-        let res = arc.0.clone();
-        std::mem::forget(arc);
-        res
-    }
+pub trait TextureExt: Sized {
+    /// Generates a full mipmap chain for the texture and switches its
+    /// minification filter to `GL_LINEAR_MIPMAP_LINEAR`.
+    fn with_mipmap(self) -> Self;
 
-    pub fn with_mipmap(self) -> Self {
-        let gl_id = gl_tex_id(self.0 .0.raw_miniquad_id());
+    /// Overrides both the minification and the magnification filter.
+    fn with_filter(self, filter: GLenum) -> Self;
+
+    /// Uploads a [`DynamicImage`] as an `RGBA8` texture.
+    fn from_dynamic_image(image: DynamicImage) -> Texture2D;
+}
+
+impl TextureExt for Texture2D {
+    fn with_mipmap(self) -> Self {
+        let gl_id = gl_tex_id(self.raw_miniquad_id());
         unsafe {
             use miniquad::gl::*;
             glBindTexture(GL_TEXTURE_2D, gl_id);
@@ -145,8 +119,8 @@ impl SafeTexture {
         self
     }
 
-    pub fn with_filter(self, filter: GLenum) -> Self {
-        let gl_id = gl_tex_id(self.0 .0.raw_miniquad_id());
+    fn with_filter(self, filter: GLenum) -> Self {
+        let gl_id = gl_tex_id(self.raw_miniquad_id());
         unsafe {
             use miniquad::gl::*;
             glBindTexture(GL_TEXTURE_2D, gl_id);
@@ -155,42 +129,13 @@ impl SafeTexture {
         }
         self
     }
-}
 
-impl Clone for SafeTexture {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+    fn from_dynamic_image(image: DynamicImage) -> Texture2D {
+        Texture2D::from_rgba8(image.width() as _, image.height() as _, &image.into_rgba8())
     }
 }
 
-impl Deref for SafeTexture {
-    type Target = Texture2D;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0.as_ref().0
-    }
-}
-
-impl PartialEq for SafeTexture {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-impl Eq for SafeTexture {}
-
-impl From<Texture2D> for SafeTexture {
-    fn from(tex: Texture2D) -> Self {
-        Self(Arc::new(SafeTextureInner(tex)))
-    }
-}
-
-impl From<DynamicImage> for SafeTexture {
-    fn from(image: DynamicImage) -> Self {
-        Texture2D::from_rgba8(image.width() as _, image.height() as _, &image.into_rgba8()).into()
-    }
-}
-
-pub static BLACK_TEXTURE: Lazy<SafeTexture> = Lazy::new(|| Texture2D::from_rgba8(1, 1, &[0, 0, 0, 255]).into());
+pub static BLACK_TEXTURE: Lazy<Texture2D> = Lazy::new(|| Texture2D::from_rgba8(1, 1, &[0, 0, 0, 255]));
 
 pub fn nalgebra_to_glm(mat: &Matrix) -> Mat4 {
     /*

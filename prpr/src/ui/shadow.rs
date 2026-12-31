@@ -93,38 +93,38 @@ impl ShadowConfig {
 
 pub fn rounded_rect_shadow(ui: &mut Ui, r: Rect, config: &ShadowConfig) {
     // r.y += elevation * 0.5;
-    let mat = SHADOW_MATERIAL.clone();
+    let mat = &*SHADOW_MATERIAL;
     let gr = ui.rect_to_global(r);
     mat.set_uniform("rect", vec4(gr.x, gr.y, gr.right(), gr.bottom()));
     ShadowConfig {
         base: config.base * ui.alpha,
         ..*config
     }
-    .apply(&mat);
-    gl_use_material(&mat);
+    .apply(mat);
+    gl_use_material(mat);
     let r3 = config.elevation * 3.0;
     draw_rectangle(gr.x - r3, gr.y - r3, gr.w + r3 * 2., gr.h + r3 * 2., WHITE);
     gl_use_default_material();
 }
 
 pub fn clip_rounded_rect<R>(ui: &mut Ui, r: Rect, radius: f32, f: impl FnOnce(&mut Ui) -> R) -> R {
-    let mat = RR_MATERIAL.clone();
+    let mat = &*RR_MATERIAL;
     let gr = ui.rect_to_global(r);
     mat.set_uniform("rect", vec4(gr.x, gr.y, gr.right(), gr.bottom()));
     mat.set_uniform("radius", radius);
-    gl_use_material(&mat);
+    gl_use_material(mat);
     let res = f(ui);
     gl_use_default_material();
     res
 }
 
 pub fn clip_sector<R>(ui: &mut Ui, ct: Vec2, start: f32, end: f32, f: impl FnOnce(&mut Ui) -> R) -> R {
-    let mat = SECTOR_MATERIAL.clone();
+    let mat = &*SECTOR_MATERIAL;
     mat.set_uniform("center", ui.to_global((ct.x, ct.y)));
     mat.set_uniform("angle", vec2(start, end));
     let t = -end.sin();
     mat.set_uniform("blur", vec2((ct.y - ui.top) / t, (ct.y + ui.top) / t));
-    gl_use_material(&mat);
+    gl_use_material(mat);
     let res = f(ui);
     gl_use_default_material();
     res

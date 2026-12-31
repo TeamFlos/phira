@@ -14,7 +14,7 @@ use anyhow::Result;
 use macroquad::prelude::*;
 use prpr::{
     core::{NoteStyle, ParticleEmitter, ResPackInfo, ResourcePack},
-    ext::{create_audio_manger, poll_future, semi_black, semi_white, LocalTask, RectExt, SafeTexture, ScaleType},
+    ext::{create_audio_manger, poll_future, semi_black, semi_white, LocalTask, RectExt, ScaleType},
     scene::{request_file, show_error, show_message},
     ui::{DRectButton, Dialog, Scroll, Ui},
 };
@@ -345,11 +345,11 @@ impl Page for ResPackPage {
             if let Some(pack) = &item.loaded {
                 let width = 0.16;
                 let mut r = Rect::new(cr.x + 0.07, cr.y + 0.1, width, 0.);
-                let mut draw = |mut r: Rect, tex: Texture2D, mh: Texture2D| {
+                let mut draw = |mut r: Rect, tex: &Texture2D, mh: &Texture2D| {
                     let y = r.y;
                     r.h = tex.height() / tex.width() * r.w;
                     r.y = y - r.h / 2.;
-                    ui.fill_rect(r, (tex.clone(), r, ScaleType::Fit));
+                    ui.fill_rect(r, (tex, r, ScaleType::Fit));
                     r.x += r.w * 1.8;
                     r.w *= mh.width() / tex.width();
                     r.x -= r.w / 2.;
@@ -358,14 +358,14 @@ impl Page for ResPackPage {
                     ui.fill_rect(r, (mh, r, ScaleType::Fit));
                 };
                 let sp = (cr.h - 0.4) / 2.;
-                draw(r, Texture2D::clone(&pack.note_style.click), Texture2D::clone(&pack.note_style_mh.click));
+                draw(r, &pack.note_style.click, &pack.note_style_mh.click);
                 r.y += sp;
-                draw(r, Texture2D::clone(&pack.note_style.drag), Texture2D::clone(&pack.note_style_mh.drag));
+                draw(r, &pack.note_style.drag, &pack.note_style_mh.drag);
                 r.y += sp;
-                draw(r, Texture2D::clone(&pack.note_style.flick), Texture2D::clone(&pack.note_style_mh.flick));
+                draw(r, &pack.note_style.flick, &pack.note_style_mh.flick);
                 let mut r = Rect::new(0.1, cr.y + 0.1, width, cr.h - 0.38);
                 let draw = |mut r: Rect, style: &NoteStyle, width: f32| {
-                    let conv = |r: Rect, tex: &SafeTexture| Rect::new(r.x * tex.width(), r.y * tex.height(), r.w * tex.width(), r.h * tex.height());
+                    let conv = |r: Rect, tex: &Texture2D| Rect::new(r.x * tex.width(), r.y * tex.height(), r.w * tex.width(), r.h * tex.height());
                     let tr = conv(style.hold_tail_rect(), &style.hold);
                     let factor = if pack.info.hold_compact { 0.5 } else { 1. };
                     let h = tr.h / tr.w * width;
@@ -435,9 +435,9 @@ impl Page for ResPackPage {
                 let rnd = t.div_euclid(inter);
                 let irnd = rnd as u32;
                 let tex = match irnd % 3 {
-                    0 => Texture2D::clone(&pack.note_style.click),
-                    1 => Texture2D::clone(&pack.note_style.drag),
-                    2 => Texture2D::clone(&pack.note_style.flick),
+                    0 => &pack.note_style.click,
+                    1 => &pack.note_style.drag,
+                    2 => &pack.note_style.flick,
                     _ => unreachable!(),
                 };
                 let st = r.y + 0.06;
@@ -476,14 +476,14 @@ impl Page for ResPackPage {
             self.delete_btn.render_shadow(ui, tr, t, |ui, path| {
                 ui.fill_path(&path, semi_black(0.2));
                 let r = tr.feather(-0.02);
-                ui.fill_rect(r, (Texture2D::clone(&self.icons.delete), r, ScaleType::Fit));
+                ui.fill_rect(r, (&self.icons.delete, r, ScaleType::Fit));
             });
             if item.loaded.is_some() {
                 tr.x -= tr.w + 0.02;
                 self.info_btn.render_shadow(ui, tr, t, |ui, path| {
                     ui.fill_path(&path, semi_black(0.2));
                     let r = tr.feather(-0.02);
-                    ui.fill_rect(r, (Texture2D::clone(&self.icons.info), r, ScaleType::Fit));
+                    ui.fill_rect(r, (&self.icons.info, r, ScaleType::Fit));
                 });
             }
             if self.index != 0 {
@@ -496,7 +496,7 @@ impl Page for ResPackPage {
                 self.export_btn.render_shadow(ui, r, t, |ui, path| {
                     ui.fill_path(&path, semi_black(0.2));
                     let ir = Rect::new(r.x + pad, r.y + pad, size, size);
-                    ui.fill_rect(ir, (Texture2D::clone(&self.icons.export), ir, ScaleType::Fit));
+                    ui.fill_rect(ir, (&self.icons.export, ir, ScaleType::Fit));
                     ui.text(tl!("export"))
                         .pos(ir.right() + pad, r.y + r.h / 2.)
                         .anchor(0., 0.5)

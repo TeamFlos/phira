@@ -246,6 +246,20 @@ impl Video {
     }
 }
 
+impl Drop for Video {
+    /// Deletes the three unmanaged (raw miniquad) plane textures. `Video` is
+    /// only dropped on the main thread: it holds a `Material`, whose `Drop`
+    /// already requires the main-thread GL context.
+    fn drop(&mut self) {
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        let ctx = gl.quad_context;
+        ctx.delete_texture(self.tex_y.raw_miniquad_id());
+        ctx.delete_texture(self.tex_u.raw_miniquad_id());
+        ctx.delete_texture(self.tex_v.raw_miniquad_id());
+    }
+}
+
 mod shader {
     pub const VERTEX: &str = r#"#version 100
 attribute vec3 position;
