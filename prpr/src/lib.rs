@@ -27,6 +27,7 @@ pub fn build_conf() -> macroquad::window::Conf {
         window_title: "Phira".to_string(),
         window_width: 973,
         window_height: 608,
+        high_dpi: true,
         ..Default::default()
     }
 }
