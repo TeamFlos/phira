@@ -429,8 +429,8 @@ impl Emitter {
         let InternalGlContext { quad_context: ctx, .. } = unsafe { get_internal_gl() };
 
         // empty, dynamic instance-data vertex buffer
-        let zeroed = vec![0u8; Self::MAX_PARTICLES * std::mem::size_of::<GpuParticle>()];
-        let positions_vertex_buffer = ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::slice(&zeroed));
+        let positions_vertex_buffer =
+            ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<GpuParticle>(Self::MAX_PARTICLES));
 
         let bindings = config.shape.build_bindings(ctx, positions_vertex_buffer, config.texture.clone());
 
@@ -751,7 +751,7 @@ impl Emitter {
 
     pub fn setup_render_pass(&mut self, quad_gl: &QuadGl, ctx: &mut Context) {
         if self.config.blend_mode != self.blend_mode {
-            self.pipeline = ctx.new_pipeline(
+            let new_pipeline = ctx.new_pipeline(
                 &[
                     BufferLayout::default(),
                     BufferLayout {
@@ -775,6 +775,8 @@ impl Emitter {
                     ..Default::default()
                 },
             );
+            let old_pipeline = std::mem::replace(&mut self.pipeline, new_pipeline);
+            ctx.delete_pipeline(old_pipeline);
             self.blend_mode = self.config.blend_mode;
         }
 
