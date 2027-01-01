@@ -245,6 +245,15 @@ impl Video {
     }
 }
 
+impl Drop for Video {
+    fn drop(&mut self) {
+        self.material.delete();
+        crate::ext::queue_texture_deletion(self.tex_y);
+        crate::ext::queue_texture_deletion(self.tex_u);
+        crate::ext::queue_texture_deletion(self.tex_v);
+    }
+}
+
 mod shader {
     pub const VERTEX: &str = r#"#version 100
 attribute vec3 position;
