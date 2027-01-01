@@ -1139,74 +1139,66 @@ impl Scene for GameScene {
         }
 
         let res = &mut self.res;
-        if res.update_size(ui.viewport) || self.mode == GameMode::View {
-            set_camera(&res.camera);
-        }
+        let asp = ui.viewport.2 as f32 / ui.viewport.3 as f32;
+        res.update_size(ui.viewport);
 
         let msaa = res.config.sample_count > 1;
-
-        // camera setup
-        let vp = res.camera.viewport.unwrap_or(ui.viewport);
-        let viewport_window = Some(ui.viewport);
-        let viewport_chart = if res.chart_target.is_some() {
+        let has_chart_target = res.chart_target.is_some();
+        // Keep `chart_target` bottom-up (row 0 = screen bottom, matching macroquad 0.3 /
+        // OpenGL UV convention) so chart shaders see `uv.y = 0` at the bottom of the screen.
+        let target_y_sign = if has_chart_target { -1. } else { 1. };
+        let window_vp = if has_chart_target { None } else { Some(ui.viewport) };
+        let chart_vp = if has_chart_target {
+            let vp = res.camera.viewport.unwrap();
             Some((vp.0 - ui.viewport.0, vp.1 - ui.viewport.1, vp.2, vp.3))
         } else {
             res.camera.viewport
         };
 
-        let asp2_window = ui.viewport.2 as f32 / ui.viewport.3 as f32;
-        let asp2_chart = vp.2 as f32 / vp.3 as f32;
-        let asp2_ui = vp.2 as f32 / vp.3 as f32;
+        if let Some(target) = &mut res.chart_target {
+            target.invalidate_secondary();
+        }
 
         let chart_onto = res
             .chart_target
             .as_ref()
             .map(|it| if msaa { it.input() } else { it.output() })
-            .or(res.camera.render_target.clone());
+            .or_else(|| res.camera.render_target.clone());
 
-        let h = 1. / res.aspect_ratio;
         set_camera(&Camera2D {
-            zoom: vec2(1., asp2_window),
-            viewport: if res.chart_target.is_some() { None } else { viewport_window },
+            zoom: vec2(1., asp * target_y_sign),
+            viewport: window_vp,
             render_target: chart_onto.clone(),
             ..Default::default()
         });
         clear_background(BLACK);
         draw_background(&res.background);
 
-        {
-            let dim_alpha = 0.7;
-            //let alpha = res.alpha * (1. - dim_alpha) + dim_alpha;
-            let dim = Color::new(0.1, 0.1, 0.1, dim_alpha * res.alpha);
-            let x_range = vp.0 as f32 / ui.viewport.2 as f32;
-            let y_range = vp.1 as f32 / vp.3 as f32;
-            draw_rectangle(-1., -h, x_range * 2., h * 2., dim); // Left
-            draw_rectangle(1., -h, -x_range * 2., h * 2., dim); // Right
-            draw_rectangle(-1., -h, 2., -y_range * 2., dim); // Top
-            draw_rectangle(-1., h, 2., y_range * 2., dim); // Bottom
-            draw_rectangle(x_range * 2. - 1., -h, (1. - x_range * 2.) * 2., h * 2., Color::new(0., 0., 0., res.alpha * res.info.background_dim));
-        }
-
-        let chart_zoom = vec2(1., asp2_chart);
-        let chart_viewport = viewport_chart;
-
         set_camera(&Camera2D {
-            zoom: chart_zoom,
-            viewport: chart_viewport,
-            render_target: chart_onto.clone(),
+            zoom: vec2(1., res.aspect_ratio * target_y_sign),
+            viewport: chart_vp,
+            render_target: chart_onto,
             ..Default::default()
         });
-        self.gl
-            .quad_gl
-            .render_pass(chart_onto.as_ref().map(|it| it.render_pass.raw_miniquad_id()));
+
+        let h = 1. / res.aspect_ratio;
+        draw_rectangle(-1., -h, 2., h * 2., Color::new(0., 0., 0., res.alpha * res.info.background_dim));
+
         self.chart.render(ui, res);
 
-        self.gl.quad_gl.render_pass(
-            res.chart_target
-                .as_ref()
-                .map(|it| it.output().render_pass.raw_miniquad_id())
-                .or_else(|| Some(res.camera.render_pass()?.raw_miniquad_id())),
-        );
+        let output_target = res
+            .chart_target
+            .as_ref()
+            .map(|it| it.output())
+            .or_else(|| res.camera.render_target.clone());
+        if has_chart_target {
+            set_camera(&Camera2D {
+                zoom: vec2(1., res.aspect_ratio * target_y_sign),
+                viewport: chart_vp,
+                render_target: output_target.clone(),
+                ..Default::default()
+            });
+        }
 
         self.bad_notes.retain(|dummy| dummy.render(res));
         let t = tm.real_time();
@@ -1214,107 +1206,26 @@ impl Scene for GameScene {
         if res.config.particle {
             res.emitter.draw(dt);
         }
-
-        if !res.no_effect {
-            set_camera(&Camera2D {
-                zoom: vec2(1., asp2_chart),
-                render_target: chart_onto.clone(),
-                viewport: Some(ui.viewport),
-                ..Default::default()
-            });
-            for effect in &self.chart.extra.effects {
-                effect.render(res);
-            }
-        }
-
-        {
-            set_camera(&Camera2D {
-                zoom: vec2(1., asp2_ui),
-                viewport: chart_viewport,
-                render_target: self
-                    .res
-                    .chart_target
-                    .as_ref()
-                    .map(|it| it.output())
-                    .or(self.res.camera.render_target.clone()),
-                ..Default::default()
-            });
-            self.ui(ui, tm)?;
-        }
+        self.ui(ui, tm)?;
+        self.overlay_ui(ui, tm)?;
 
         if !self.res.no_effect && !self.effects.is_empty() {
             set_camera(&Camera2D {
-                zoom: vec2(1., asp2_window),
-                render_target: chart_onto.clone(),
-                viewport: Some(ui.viewport),
+                zoom: vec2(1., asp),
+                viewport: None,
+                render_target: output_target,
                 ..Default::default()
             });
-            for effect in &self.effects {
-                effect.render(&mut self.res);
+            for e in &self.effects {
+                e.render(&mut self.res);
             }
         }
 
-        {
-            set_camera(&Camera2D {
-                zoom: vec2(1., 1.),
-                viewport: viewport_window,
-                render_target: self
-                    .res
-                    .chart_target
-                    .as_ref()
-                    .map(|it| it.output())
-                    .or(self.res.camera.render_target.clone()),
-                ..Default::default()
-            });
-            if tm.paused() {
-                draw_rectangle(-1., -1., 2., 2., Color::new(0., 0., 0., 0.6));
-            }
-        }
-
-        {
-            set_camera(&Camera2D {
-                zoom: vec2(1., asp2_window),
-                viewport: viewport_window,
-                render_target: self
-                    .res
-                    .chart_target
-                    .as_ref()
-                    .map(|it| it.output())
-                    .or(self.res.camera.render_target.clone()),
-                ..Default::default()
-            });
-            if self.mode == GameMode::TweakOffset {
-                self.tweak_offset(ui, Self::interactive(&self.res, &self.state));
-            }
-            if self.res.config.touch_debug {
-                for touch in Judge::get_touches() {
-                    ui.fill_circle(touch.position.x, touch.position.y, 0.04, Color { a: 0.4, ..RED });
-                }
-            }
-        }
-
-        {
-            set_camera(&Camera2D {
-                zoom: vec2(1., asp2_chart),
-                viewport: viewport_chart,
-                render_target: self
-                    .res
-                    .chart_target
-                    .as_ref()
-                    .map(|it| it.output())
-                    .or(self.res.camera.render_target.clone()),
-                ..Default::default()
-            });
-            self.overlay_ui(ui, tm)?;
-        }
-
-        if !self.res.no_effect || msaa {
+        if msaa || !self.res.no_effect {
             // render the texture onto screen
             if let Some(target) = &self.res.chart_target {
-                self.gl.flush();
-                self.gl.quad_gl.viewport(None);
                 set_camera(&Camera2D {
-                    zoom: vec2(1., asp2_window),
+                    zoom: vec2(1., asp),
                     render_target: self.res.camera.render_target.clone(),
                     viewport: Some(ui.viewport),
                     ..Default::default()
@@ -1326,10 +1237,21 @@ impl Scene for GameScene {
                     WHITE,
                     DrawTextureParams {
                         dest_size: Some(vec2(2., ui.top * 2.)),
+                        flip_y: true,
                         ..Default::default()
                     },
                 );
             }
+        }
+
+        if self.mode == GameMode::TweakOffset {
+            set_camera(&Camera2D {
+                zoom: vec2(1., asp),
+                viewport: Some(ui.viewport),
+                render_target: self.res.camera.render_target.clone(),
+                ..Default::default()
+            });
+            self.tweak_offset(ui, Self::interactive(&self.res, &self.state));
         }
         Ok(())
     }

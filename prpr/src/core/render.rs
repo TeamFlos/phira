@@ -9,6 +9,7 @@ pub struct MSRenderTarget {
     fbo: GLuint,
     input: RenderTarget,
     output: [Option<(RenderTarget, GLuint)>; 2],
+    other_dirty: bool,
 }
 
 pub fn copy_fbo(src: GLuint, dst: GLuint, dim: (u32, u32)) -> bool {
@@ -77,7 +78,18 @@ impl MSRenderTarget {
             fbo,
             input,
             output: [Some(output), None],
+            other_dirty: true,
         }
+    }
+
+    pub fn dim(&self) -> (u32, u32) {
+        self.dim
+    }
+
+    /// Marks the secondary ping-pong buffer as stale outside the chart viewport
+    /// after a new frame's background has been drawn into the active buffer.
+    pub fn invalidate_secondary(&mut self) {
+        self.other_dirty = true;
     }
 
     pub fn blit(&self) {
@@ -86,7 +98,7 @@ impl MSRenderTarget {
         }
     }
 
-    pub fn swap(&mut self) {
+    pub fn swap(&mut self, preserve_outer: bool) {
         self.output.swap(0, 1);
         if self.output[0].is_none() {
             let (target, dst_fbo) = create_render_target_rgb8(self.dim.0, self.dim.1, 1);
@@ -94,6 +106,16 @@ impl MSRenderTarget {
                 copy_fbo(*src_fbo, dst_fbo, self.dim);
             }
             self.output[0] = Some((target, dst_fbo));
+            self.other_dirty = false;
+        } else if preserve_outer {
+            if self.other_dirty {
+                if let (Some((_, src_fbo)), Some((_, dst_fbo))) = (&self.output[1], &self.output[0]) {
+                    copy_fbo(*src_fbo, *dst_fbo, self.dim);
+                }
+                self.other_dirty = false;
+            }
+        } else {
+            self.other_dirty = true;
         }
     }
 

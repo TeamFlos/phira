@@ -198,5 +198,16 @@ impl Chart {
                 }
             }
         });
+        if !res.no_effect {
+            // `chart_target` stores the scene bottom-up (row 0 = screen bottom) so
+            // `Effect` shaders keep standard bottom-up `uv.y` (0 = bottom, 1 = top).
+            // Flipping Y here cancels the negative camera zoom on `chart_target` while
+            // leaving X unflipped regardless of `flip_x`.
+            res.apply_model_of(&Matrix::identity().append_nonuniform_scaling(&Vector::new(1., -1.)), |res| {
+                for effect in &self.extra.effects {
+                    effect.render(res);
+                }
+            });
+        }
     }
 }

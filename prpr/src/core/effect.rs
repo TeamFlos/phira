@@ -168,15 +168,17 @@ impl Effect {
             uniform.apply(&self.material);
         }
         self.material.set_uniform("time", self.t as f32);
+        let vp = get_viewport();
         let target = res.chart_target.as_mut().unwrap();
-        target.swap();
+        let (tw, th) = target.dim();
+        let preserve_outer = !self.global && vp != (0, 0, tw as i32, th as i32);
+        target.swap(preserve_outer);
         let tex = target.old().texture;
         self.material.set_texture("screenTexture", tex.clone());
         let screen_dim = vec2(tex.width(), tex.height());
         self.material.set_uniform("screenSize", screen_dim);
         gl.quad_gl.render_pass(Some(target.output().render_pass.raw_miniquad_id()));
 
-        let vp = get_viewport();
         self.material.set_uniform("UVScale", vec2(vp.2 as _, vp.3 as _) / screen_dim);
 
         gl_use_material(&self.material);
