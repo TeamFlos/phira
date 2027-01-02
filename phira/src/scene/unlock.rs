@@ -3,7 +3,7 @@ use macroquad::prelude::*;
 use prpr::{
     config::Config,
     core::{demux_audio, Anim, Keyframe, Video},
-    ext::{create_audio_manger, semi_black, semi_white, SafeTexture, ScaleType},
+    ext::{create_audio_manger, semi_black, semi_white, ScaleType},
     fs::FileSystem,
     info::ChartInfo,
     scene::{BasicPlayer, GameMode, LoadingScene, NextScene, SaveFn, Scene, UpdateFn, UploadFn},
@@ -35,7 +35,7 @@ pub struct UnlockScene {
     bgm: Option<Bgm>,
     music_length: f64,
 
-    background: SafeTexture,
+    background: Texture2D,
 
     state: State,
 }
@@ -51,7 +51,7 @@ impl UnlockScene {
         upload_fn: Option<UploadFn>,
         update_fn: Option<UpdateFn>,
         save_fn: Option<SaveFn>,
-        preloaded: Option<(prpr::ext::SafeTexture, prpr::ext::SafeTexture, Color)>,
+        preloaded: Option<(Texture2D, Texture2D, Color)>,
     ) -> Result<UnlockScene> {
         let bytes = fs
             .load_file(&info.unlock_video.clone().unwrap_or_else(|| "unlock.mp4".to_owned()))
@@ -185,9 +185,9 @@ impl Scene for UnlockScene {
 
     fn render(&mut self, tm: &mut TimeManager, ui: &mut prpr::ui::Ui) -> Result<()> {
         let mut cam = ui.camera();
-        let asp = -cam.zoom.y;
+        let asp = cam.zoom.y;
         let t = tm.now();
-        cam.render_target = self.render_target;
+        cam.render_target = self.render_target.clone();
         set_camera(&cam);
         clear_background(BLACK);
 
@@ -231,7 +231,7 @@ impl Scene for UnlockScene {
                 } else {
                     let alpha = if t < 0.5 { t as f32 / 0.5 * 0.3 } else { 0.3 };
                     let r = ui.screen_rect();
-                    ui.fill_rect(r, (*self.background, r));
+                    ui.fill_rect(r, (&self.background, r));
                     ui.fill_rect(r, semi_black(alpha));
                 }
             }

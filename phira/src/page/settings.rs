@@ -16,7 +16,7 @@ use macroquad::prelude::*;
 use once_cell::sync::Lazy;
 use prpr::{
     core::BOLD_FONT,
-    ext::{open_url, poll_future, semi_white, LocalTask, RectExt, SafeTexture},
+    ext::{open_url, poll_future, semi_white, LocalTask, RectExt},
     log::{self, LogManager},
     scene::{request_input, return_input, show_error, show_message, take_input},
     task::Task,
@@ -153,13 +153,13 @@ pub struct SettingsPage {
     scroll: Scroll,
     save_time: f32,
 
-    icon: SafeTexture,
+    icon: Texture2D,
 }
 
 impl SettingsPage {
     const SAVE_TIME: f32 = 0.5;
 
-    pub fn new(icon: SafeTexture, icon_lang: SafeTexture) -> Self {
+    pub fn new(icon: Texture2D, icon_lang: Texture2D) -> Self {
         Self {
             list_general: GeneralList::new(icon_lang),
             list_audio: AudioList::new(),
@@ -302,7 +302,7 @@ impl Page for SettingsPage {
     }
 }
 
-fn render_about(ui: &mut Ui, mut r: Rect, icon: &SafeTexture) -> (f32, f32) {
+fn render_about(ui: &mut Ui, mut r: Rect, icon: &Texture2D) -> (f32, f32) {
     r.x = 0.;
     r.y = 0.;
     let ow = r.w;
@@ -311,7 +311,7 @@ fn render_about(ui: &mut Ui, mut r: Rect, icon: &SafeTexture) -> (f32, f32) {
     let ct = r.center();
     let s = 0.1;
     let ir = Rect::new(ct.x - s, r.y + 0.05, s * 2., s * 2.);
-    ui.fill_path(&ir.rounded(0.02), (**icon, ir));
+    ui.fill_path(&ir.rounded(0.02), (icon, ir));
 
     let staff = &*STAFF_LIST;
     let text = tl!(
@@ -403,7 +403,7 @@ fn right_rect(w: f32) -> Rect {
 }
 
 struct GeneralList {
-    icon_lang: SafeTexture,
+    icon_lang: Texture2D,
 
     lang_btn: ChooseButton,
 
@@ -431,7 +431,7 @@ struct GeneralList {
 }
 
 impl GeneralList {
-    pub fn new(icon_lang: SafeTexture) -> Self {
+    pub fn new(icon_lang: Texture2D) -> Self {
         let mut this = Self {
             icon_lang,
 
@@ -621,7 +621,7 @@ impl GeneralList {
             let rt = render_title(ui, tl!("item-lang"), None);
             let w = 0.06;
             let r = Rect::new(rt + 0.01, (ITEM_HEIGHT - w) / 2., w, w);
-            ui.fill_rect(r, (*self.icon_lang, r));
+            ui.fill_rect(r, (&self.icon_lang, r));
             self.lang_btn.render(ui, rr, t);
         }
 

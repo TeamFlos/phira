@@ -3,13 +3,13 @@
 use crate::{
     config::Config,
     core::{BadNote, Chart, NoteKind, Point, Resource, Vector, NOTE_WIDTH_RATIO_BASE},
-    ext::{get_viewport, NotNanExt},
+    ext::{get_viewport, mouse_position_physical, screen_size, NotNanExt},
 };
+use macroquad::miniquad::{EventHandler, KeyMods, MouseButton, TouchPhase as MiniquadTouchPhase};
 use macroquad::prelude::{
     utils::{register_input_subscriber, repeat_all_miniquad_input},
     *,
 };
-use miniquad::{EventHandler, MouseButton};
 use once_cell::sync::Lazy;
 use sasa::{PlaySfxParams, Sfx};
 use serde::Serialize;
@@ -83,7 +83,7 @@ fn get_uptime() -> f64 {
 
 #[cfg(target_os = "windows")]
 fn get_uptime() -> f64 {
-    miniquad::native::windows::get_uptime()
+    macroquad::miniquad::native::windows::get_uptime()
 }
 
 pub struct FlickTracker {
@@ -381,11 +381,12 @@ impl Judge {
 
     fn touch_transform(flip_x: bool) -> impl Fn(&mut Touch) {
         let vp = get_viewport();
+        let (_, screen_h) = screen_size();
         move |touch| {
             let p = touch.position;
             touch.position = vec2(
                 (p.x - vp.0 as f32) / vp.2 as f32 * 2. - 1.,
-                ((p.y - (screen_height() - (vp.1 + vp.3) as f32)) / vp.3 as f32 * 2. - 1.) / (vp.2 as f32 / vp.3 as f32),
+                ((p.y - (screen_h - (vp.1 + vp.3) as f32)) / vp.3 as f32 * 2. - 1.) / (vp.2 as f32 / vp.3 as f32),
             );
             if flip_x {
                 touch.position.x *= -1.;
@@ -426,7 +427,7 @@ impl Judge {
             let btn = MouseButton::Left;
             let id = button_to_id(btn);
             if is_mouse_button_pressed(btn) {
-                let p = mouse_position();
+                let p = mouse_position_physical();
                 touches.push(Touch {
                     id,
                     phase: TouchPhase::Started,
@@ -434,7 +435,7 @@ impl Judge {
                     time: f64::NEG_INFINITY,
                 });
             } else if is_mouse_button_down(btn) {
-                let p = mouse_position();
+                let p = mouse_position_physical();
                 touches.push(Touch {
                     id,
                     phase: TouchPhase::Moved,
@@ -442,7 +443,7 @@ impl Judge {
                     time: f64::NEG_INFINITY,
                 });
             } else if is_mouse_button_released(btn) {
-                let p = mouse_position();
+                let p = mouse_position_physical();
                 touches.push(Touch {
                     id,
                     phase: TouchPhase::Ended,
@@ -470,9 +471,8 @@ impl Judge {
         });
         self.key_down_count = self.key_down_count.saturating_add_signed(key_delta);
         {
-            fn to_local(Vec2 { x, y }: Vec2) -> Point {
-                Point::new(x / screen_width() * 2. - 1., y / screen_height() * 2. - 1.)
-            }
+            let (screen_w, screen_h) = screen_size();
+            let to_local = |Vec2 { x, y }: Vec2| Point::new(x / screen_w * 2. - 1., y / screen_h * 2. - 1.);
             let delta = (t / spd - self.last_time) / (events.len() + 1) as f64;
             let mut t = self.last_time;
             for Touch {
@@ -955,7 +955,7 @@ impl Handler {
             self.status.touches.push(Touch {
                 id: button_to_id(MouseButton::Left),
                 phase: TouchPhase::Moved,
-                position: mouse_position().into(),
+                position: mouse_position_physical().into(),
                 time: f64::NEG_INFINITY,
             });
         }
@@ -973,9 +973,9 @@ fn button_to_id(button: MouseButton) -> u64 {
 }
 
 impl EventHandler for Handler {
-    fn update(&mut self, _: &mut miniquad::Context) {}
-    fn draw(&mut self, _: &mut miniquad::Context) {}
-    fn touch_event(&mut self, _: &mut miniquad::Context, phase: miniquad::TouchPhase, id: u64, x: f32, y: f32, time: f64) {
+    fn update(&mut self) {}
+    fn draw(&mut self) {}
+    fn touch_event(&mut self, phase: MiniquadTouchPhase, id: u64, x: f32, y: f32, time: f64) {
         self.status.touches.push(Touch {
             id,
             phase: phase.into(),
@@ -984,12 +984,12 @@ impl EventHandler for Handler {
         });
     }
 
-    fn mouse_wheel_event(&mut self, _ctx: &mut miniquad::Context, x: f32, y: f32) {
+    fn mouse_wheel_event(&mut self, x: f32, y: f32) {
         self.wheel.0 += x;
         self.wheel.1 += y;
     }
 
-    fn mouse_button_down_event(&mut self, _ctx: &mut miniquad::Context, button: MouseButton, x: f32, y: f32) {
+    fn mouse_button_down_event(&mut self, button: MouseButton, x: f32, y: f32) {
         self.status.touches.push(Touch {
             id: button_to_id(button),
             phase: TouchPhase::Started,
@@ -998,7 +998,7 @@ impl EventHandler for Handler {
         });
     }
 
-    fn mouse_button_up_event(&mut self, _ctx: &mut miniquad::Context, button: MouseButton, x: f32, y: f32) {
+    fn mouse_button_up_event(&mut self, button: MouseButton, x: f32, y: f32) {
         self.status.touches.push(Touch {
             id: button_to_id(button),
             phase: TouchPhase::Ended,
@@ -1007,14 +1007,14 @@ impl EventHandler for Handler {
         });
     }
 
-    fn key_down_event(&mut self, _ctx: &mut miniquad::Context, _keycode: KeyCode, _keymods: miniquad::KeyMods, repeat: bool) {
+    fn key_down_event(&mut self, _keycode: KeyCode, _keymods: KeyMods, repeat: bool) {
         if !repeat {
             self.status.key_delta += 1;
             self.status.keys_down += 1;
         }
     }
 
-    fn key_up_event(&mut self, _ctx: &mut miniquad::Context, _keycode: KeyCode, _keymods: miniquad::KeyMods) {
+    fn key_up_event(&mut self, _keycode: KeyCode, _keymods: KeyMods) {
         self.status.key_delta -= 1;
     }
 }

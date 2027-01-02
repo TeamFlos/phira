@@ -1,5 +1,5 @@
 use crate::{
-    ext::{RectExt, SafeTexture, ScaleType},
+    ext::{RectExt, ScaleType},
     ui::Ui,
 };
 use macroquad::prelude::*;
@@ -76,7 +76,7 @@ impl MessageHandle {
 
 pub struct BillBoard {
     messages: Vec<Message>,
-    icons: Option<[SafeTexture; 4]>,
+    icons: Option<[Texture2D; 4]>,
 }
 
 impl Default for BillBoard {
@@ -93,7 +93,7 @@ impl BillBoard {
         }
     }
 
-    pub fn set_icons(&mut self, icons: [SafeTexture; 4]) {
+    pub fn set_icons(&mut self, icons: [Texture2D; 4]) {
         self.icons = Some(icons);
     }
 
@@ -157,7 +157,7 @@ impl BillBoard {
             tx.ui.fill_rect(r, Color::new(1., 1., 1., 0.4));
             if let Some(icons) = self.icons.as_ref() {
                 let r = r.feather(-0.02);
-                tx.ui.fill_rect(r, (*icons[msg.kind.clone() as u8 as usize], r, ScaleType::Fit));
+                tx.ui.fill_rect(r, (&icons[msg.kind.clone() as u8 as usize], r, ScaleType::Fit));
             }
             tx.draw();
             true

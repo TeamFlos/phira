@@ -1,17 +1,17 @@
 use super::{MSRenderTarget, Matrix, Point, NOTE_WIDTH_RATIO_BASE};
 use crate::{
     config::Config,
-    ext::{create_audio_manger, nalgebra_to_glm, SafeTexture},
+    ext::{create_audio_manger, nalgebra_to_glm, TextureExt},
     fs::FileSystem,
     info::ChartInfo,
     particle::{AtlasConfig, ColorCurve, Emitter, EmitterConfig},
 };
 use anyhow::{bail, Context, Result};
-use macroquad::prelude::*;
-use miniquad::{
+use macroquad::miniquad::{
     gl::{GLuint, GL_LINEAR},
-    Texture, TextureWrap,
+    RawId, TextureId, TextureWrap,
 };
+use macroquad::prelude::*;
 use sasa::{AudioClip, AudioManager, Sfx};
 use serde::Deserialize;
 use std::{
@@ -140,11 +140,11 @@ impl ResPackInfo {
 }
 
 pub struct NoteStyle {
-    pub click: SafeTexture,
-    pub hold: SafeTexture,
-    pub flick: SafeTexture,
-    pub drag: SafeTexture,
-    pub hold_body: Option<SafeTexture>,
+    pub click: Texture2D,
+    pub hold: Texture2D,
+    pub flick: Texture2D,
+    pub drag: Texture2D,
+    pub hold_body: Option<Texture2D>,
     pub hold_atlas: (u16, u16),
 }
 
@@ -190,7 +190,7 @@ pub struct ResourcePack {
     pub sfx_drag: AudioClip,
     pub sfx_flick: AudioClip,
     pub ending: AudioClip,
-    pub hit_fx: SafeTexture,
+    pub hit_fx: Texture2D,
 }
 
 impl ResourcePack {
@@ -209,7 +209,7 @@ impl ResourcePack {
     pub async fn load(fs: &mut dyn FileSystem) -> Result<Self> {
         macro_rules! load_tex {
             ($path:literal) => {
-                SafeTexture::from(image::load_from_memory(&fs.load_file($path).await.with_context(|| format!("Missing {}", $path))?)?)
+                Texture2D::from_dynamic_image(image::load_from_memory(&fs.load_file($path).await.with_context(|| format!("Missing {}", $path))?)?)
                     .with_filter(GL_LINEAR)
             };
         }
@@ -246,13 +246,13 @@ impl ResourcePack {
                     &pixels.bytes[(atlas.0 as usize * width as usize * 4)..(pixels.bytes.len() - atlas.1 as usize * width as usize * 4)],
                 );
                 let context = unsafe { get_internal_gl() }.quad_context;
-                res.raw_miniquad_texture_handle().set_wrap(context, TextureWrap::Repeat);
-                style.hold_body = Some(res.into());
+                context.texture_set_wrap(res.raw_miniquad_id(), TextureWrap::Repeat, TextureWrap::Repeat);
+                style.hold_body = Some(res);
             }
             get_body(&mut note_style);
             get_body(&mut note_style_mh);
         }
-        let hit_fx = image::load_from_memory(&fs.load_file("hit_fx.png").await.context("Missing hit_fx.png")?)?.into();
+        let hit_fx = Texture2D::from_dynamic_image(image::load_from_memory(&fs.load_file("hit_fx.png").await.context("Missing hit_fx.png")?)?);
 
         macro_rules! load_clip {
             ($path:literal) => {
@@ -320,7 +320,7 @@ impl ParticleEmitter {
             scale: res_pack.info.hit_fx_scale,
             emitter: Emitter::new(EmitterConfig {
                 local_coords: false,
-                texture: Some(*res_pack.hit_fx),
+                texture: Some(res_pack.hit_fx.clone()),
                 lifetime: res_pack.info.hit_fx_duration,
                 lifetime_randomness: 0.0,
                 initial_rotation_randomness: 0.0,
@@ -394,7 +394,7 @@ impl NoteBuffer {
         let gl = gl.quad_gl;
         gl.draw_mode(DrawMode::Triangles);
         for ((_, tex_id), meshes) in std::mem::take(&mut self.0).into_iter() {
-            gl.texture(Some(Texture2D::from_miniquad_texture(unsafe { Texture::from_raw_id(tex_id, miniquad::TextureFormat::RGBA8) })));
+            gl.texture(Some(&Texture2D::from_miniquad_texture(TextureId::from_raw_id(RawId::OpenGl(tex_id)))));
             for mesh in meshes {
                 gl.geometry(&mesh.0, &mesh.1);
             }
@@ -419,16 +419,16 @@ pub struct Resource {
 
     pub camera: Camera2D,
 
-    pub background: SafeTexture,
-    pub illustration: SafeTexture,
-    pub icons: [SafeTexture; 8],
-    pub mod_icons: [SafeTexture; 7],
+    pub background: Texture2D,
+    pub illustration: Texture2D,
+    pub icons: [Texture2D; 8],
+    pub mod_icons: [Texture2D; 7],
     pub res_pack: ResourcePack,
-    pub player: SafeTexture,
-    pub icon_back: SafeTexture,
-    pub icon_retry: SafeTexture,
-    pub icon_resume: SafeTexture,
-    pub icon_proceed: SafeTexture,
+    pub player: Texture2D,
+    pub icon_back: Texture2D,
+    pub icon_retry: Texture2D,
+    pub icon_resume: Texture2D,
+    pub icon_proceed: Texture2D,
 
     pub emitter: ParticleEmitter,
 
@@ -455,12 +455,12 @@ macro_rules! loads {
     };
 
     (@detail $path:literal) => {
-        Texture2D::from_image(&load_image($path).await?).into()
+        Texture2D::from_image(&load_image($path).await?)
     };
 }
 
 impl Resource {
-    pub async fn load_icons() -> Result<[SafeTexture; 8]> {
+    pub async fn load_icons() -> Result<[Texture2D; 8]> {
         Ok(loads![
             "rank/F.png",
             "rank/C.png",
@@ -472,7 +472,7 @@ impl Resource {
             "rank/phi.png"
         ])
     }
-    pub async fn load_mod_icons() -> Result<[SafeTexture; 7]> {
+    pub async fn load_mod_icons() -> Result<[Texture2D; 7]> {
         // FLIP_X, FADE_OUT, FADE_IN, NIGHTCORE, RAINBOW, AUTOPLAY, NO_SHADER
         Ok(loads![
             "mod/flip_x.png",
@@ -489,14 +489,14 @@ impl Resource {
         config: Config,
         info: ChartInfo,
         mut fs: Box<dyn FileSystem>,
-        player: Option<SafeTexture>,
-        background: SafeTexture,
-        illustration: SafeTexture,
+        player: Option<Texture2D>,
+        background: Texture2D,
+        illustration: Texture2D,
         has_no_effect: bool,
     ) -> Result<Self> {
         macro_rules! load_tex {
             ($path:literal) => {
-                SafeTexture::from(Texture2D::from_image(&load_image($path).await?))
+                Texture2D::from_image(&load_image($path).await?)
             };
         }
         let res_pack = ResourcePack::from_path(config.res_pack_path.as_ref())
@@ -504,7 +504,7 @@ impl Resource {
             .context("Failed to load resource pack")?;
         let camera = Camera2D {
             target: vec2(0., 0.),
-            zoom: vec2(1., -config.aspect_ratio.unwrap_or(info.aspect_ratio)),
+            zoom: vec2(1., config.aspect_ratio.unwrap_or(info.aspect_ratio)),
             ..Default::default()
         };
 
@@ -614,7 +614,7 @@ impl Resource {
             self.camera.viewport = Some(viewport(aspect_ratio, vp));
         } else {
             self.aspect_ratio = aspect_ratio.min(vp.2 as f32 / vp.3 as f32);
-            self.camera.zoom.y = -self.aspect_ratio;
+            self.camera.zoom.y = self.aspect_ratio;
             self.camera.viewport = Some(viewport(self.aspect_ratio, vp));
         };
         true

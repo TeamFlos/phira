@@ -19,7 +19,6 @@ use sasa::AudioManager;
 use serde::Deserialize;
 use std::{
     future::Future,
-    ops::Deref,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Poll, RawWaker, RawWakerVTable, Waker},
@@ -83,101 +82,60 @@ impl RectExt for Rect {
     }
 }
 
-static PENDING_TEXTURE_DELETIONS: Lazy<Mutex<Vec<Texture2D>>> = Lazy::new(|| Mutex::new(Vec::new()));
-
-/// Deletes all textures queued up by `SafeTexture` drops so far.
-///
-/// Deleting a GL texture from a thread other than the one owning the GL
-/// context crashes, so `SafeTextureInner::drop` cannot call `delete`
-/// directly (it may run on any thread, e.g. when a background task drops
-/// the last `Arc`). Instead it queues the texture here, and this must be
-/// called periodically from the main (rendering) thread.
-pub fn flush_pending_texture_deletions() {
-    let textures = std::mem::take(&mut *PENDING_TEXTURE_DELETIONS.lock().unwrap());
-    for texture in textures {
-        texture.delete();
+pub(crate) fn gl_tex_id(id: miniquad::TextureId) -> miniquad::gl::GLuint {
+    #[cfg(target_vendor = "apple")]
+    return match unsafe { get_internal_gl().quad_context.texture_raw_id(id) } {
+        miniquad::RawId::OpenGl(id) => id,
+        miniquad::RawId::Metal(_) => unreachable!("prpr requires OpenGL backend"),
+    };
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let miniquad::RawId::OpenGl(id) = unsafe { get_internal_gl().quad_context.texture_raw_id(id) };
+        id
     }
 }
 
-/// Queues a texture for deletion on the main thread instead of deleting it
-/// immediately. See [`flush_pending_texture_deletions`].
-pub fn queue_texture_deletion(texture: Texture2D) {
-    PENDING_TEXTURE_DELETIONS.lock().unwrap().push(texture);
+pub trait TextureExt: Sized {
+    /// Generates a full mipmap chain for the texture and switches its
+    /// minification filter to `GL_LINEAR_MIPMAP_LINEAR`.
+    fn with_mipmap(self) -> Self;
+
+    /// Overrides both the minification and the magnification filter.
+    fn with_filter(self, filter: GLenum) -> Self;
+
+    /// Uploads a [`DynamicImage`] as an `RGBA8` texture.
+    fn from_dynamic_image(image: DynamicImage) -> Texture2D;
 }
 
-struct SafeTextureInner(Texture2D);
-impl Drop for SafeTextureInner {
-    fn drop(&mut self) {
-        queue_texture_deletion(self.0);
-    }
-}
-
-pub struct SafeTexture(Arc<SafeTextureInner>);
-impl SafeTexture {
-    pub fn into_inner(self) -> Texture2D {
-        let arc = self.0;
-        let res = arc.0;
-        std::mem::forget(arc);
-        res
-    }
-
-    pub fn with_mipmap(self) -> Self {
-        let id = self.0 .0.raw_miniquad_texture_handle().gl_internal_id();
+impl TextureExt for Texture2D {
+    fn with_mipmap(self) -> Self {
+        let gl_id = gl_tex_id(self.raw_miniquad_id());
         unsafe {
             use miniquad::gl::*;
-            glBindTexture(GL_TEXTURE_2D, id);
+            glBindTexture(GL_TEXTURE_2D, gl_id);
             glGenerateMipmap(GL_TEXTURE_2D);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR as _);
         }
         self
     }
 
-    pub fn with_filter(self, filter: GLenum) -> Self {
-        let id = self.0 .0.raw_miniquad_texture_handle().gl_internal_id();
+    fn with_filter(self, filter: GLenum) -> Self {
+        let gl_id = gl_tex_id(self.raw_miniquad_id());
         unsafe {
             use miniquad::gl::*;
-            glBindTexture(GL_TEXTURE_2D, id);
+            glBindTexture(GL_TEXTURE_2D, gl_id);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter as _);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter as _);
         }
         self
     }
-}
 
-impl Clone for SafeTexture {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+    fn from_dynamic_image(image: DynamicImage) -> Texture2D {
+        Texture2D::from_rgba8(image.width() as _, image.height() as _, &image.into_rgba8())
     }
 }
 
-impl Deref for SafeTexture {
-    type Target = Texture2D;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0.as_ref().0
-    }
-}
-
-impl PartialEq for SafeTexture {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-impl Eq for SafeTexture {}
-
-impl From<Texture2D> for SafeTexture {
-    fn from(tex: Texture2D) -> Self {
-        Self(Arc::new(SafeTextureInner(tex)))
-    }
-}
-
-impl From<DynamicImage> for SafeTexture {
-    fn from(image: DynamicImage) -> Self {
-        Texture2D::from_rgba8(image.width() as _, image.height() as _, &image.into_rgba8()).into()
-    }
-}
-
-pub static BLACK_TEXTURE: Lazy<SafeTexture> = Lazy::new(|| Texture2D::from_rgba8(1, 1, &[0, 0, 0, 255]).into());
+pub static BLACK_TEXTURE: Lazy<Texture2D> = Lazy::new(|| Texture2D::from_rgba8(1, 1, &[0, 0, 0, 255]));
 
 pub fn nalgebra_to_glm(mat: &Matrix) -> Mat4 {
     /*
@@ -191,19 +149,48 @@ pub fn nalgebra_to_glm(mat: &Matrix) -> Mat4 {
     ])
 }
 
-pub fn get_viewport() -> (i32, i32, i32, i32) {
-    let gl = unsafe { get_internal_gl() };
-    gl.quad_gl.get_viewport().unwrap_or_else(|| {
-        let (w, h) = gl
-            .quad_gl
+/// Returns the physical framebuffer size in pixels.
+///
+/// Unlike `macroquad::window::screen_width`/`screen_height`, this is not
+/// divided by `dpi_scale()`, matching OpenGL viewport/scissor coordinates and
+/// raw miniquad mouse/touch events.
+#[inline]
+pub fn screen_size() -> (f32, f32) {
+    miniquad::window::screen_size()
+}
+
+/// Returns the mouse position in physical framebuffer pixels.
+///
+/// `macroquad::input::mouse_position()` divides by `dpi_scale()`, whereas
+/// miniquad event callbacks and `macroquad::input::touches()` report raw
+/// framebuffer pixels.
+#[inline]
+pub fn mouse_position_physical() -> (f32, f32) {
+    let (x, y) = mouse_position();
+    let scale = miniquad::window::dpi_scale();
+    (x * scale, y * scale)
+}
+
+pub(crate) fn viewport_from_gl(quad_gl: &QuadGl, ctx: &dyn miniquad::RenderingBackend) -> (i32, i32, i32, i32) {
+    quad_gl.get_viewport_raw().unwrap_or_else(|| {
+        let (w, h) = quad_gl
             .get_active_render_pass()
-            .map(|it| {
-                let tex = it.texture(gl.quad_context);
-                (tex.width as i32, tex.height as i32)
+            .map(|pass| {
+                let tex = ctx.render_pass_texture(pass);
+                let (w, h) = ctx.texture_size(tex);
+                (w as i32, h as i32)
             })
-            .unwrap_or_else(|| (screen_width() as _, screen_height() as _));
+            .unwrap_or_else(|| {
+                let (w, h) = screen_size();
+                (w as i32, h as i32)
+            });
         (0, 0, w, h)
     })
+}
+
+pub fn get_viewport() -> (i32, i32, i32, i32) {
+    let gl = unsafe { get_internal_gl() };
+    viewport_from_gl(gl.quad_gl, gl.quad_context)
 }
 
 #[inline]
@@ -248,8 +235,8 @@ pub fn source_of_image(tex: &Texture2D, rect: Rect, scale_type: ScaleType) -> Op
     }
 }
 
-pub fn draw_image(tex: Texture2D, rect: Rect, scale_type: ScaleType) {
-    let source = source_of_image(&tex, rect, scale_type);
+pub fn draw_image(tex: &Texture2D, rect: Rect, scale_type: ScaleType) {
+    let source = source_of_image(tex, rect, scale_type);
     let (w, h) = (tex.width(), tex.height());
     draw_texture_ex(
         tex,
@@ -281,7 +268,7 @@ pub fn draw_parallelogram_ex(rect: Rect, texture: Option<(Texture2D, Rect)>, top
     ];
     let v = if let Some((tex, tex_rect)) = texture {
         let lt = tex_rect.h * tex.height() * PARALLELOGRAM_SLOPE / tex.width();
-        gl.texture(Some(tex));
+        gl.texture(Some(&tex));
         [
             Vertex::new(p[0].x, p[0].y, 0., tex_rect.x + lt, tex_rect.y, top),
             Vertex::new(p[1].x, p[1].y, 0., tex_rect.right(), tex_rect.y, top),
@@ -448,8 +435,10 @@ pub fn make_pipeline(write_color: bool, pass_op: StencilOp, test_func: CompareFu
     } = unsafe { get_internal_gl() };
     gl.make_pipeline(
         context,
-        shader::VERTEX,
-        shader::FRAGMENT,
+        ShaderSource::Glsl {
+            vertex: shader::VERTEX,
+            fragment: shader::FRAGMENT,
+        },
         PipelineParams {
             color_write: (write_color, write_color, write_color, write_color),
             color_blend: Some(BlendState::new(

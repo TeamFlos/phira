@@ -382,7 +382,7 @@ impl BinaryData for JudgeLine {
         let object = r.read()?;
         let kind = match r.read::<u8>()? {
             0 => JudgeLineKind::Normal,
-            1 => JudgeLineKind::Texture(Texture2D::empty().into(), r.read()?),
+            1 => JudgeLineKind::Texture(Texture2D::empty(), r.read()?),
             2 => JudgeLineKind::Text(r.read()?),
             3 => JudgeLineKind::Paint(r.read()?, RefCell::default()),
             4 => unimplemented!(),

@@ -16,7 +16,7 @@ use inputbox::{InputBox, InputMode};
 use macroquad::prelude::*;
 use prpr::{
     core::Tweenable,
-    ext::{open_url, semi_black, semi_white, RectExt, SafeTexture, ScaleType},
+    ext::{open_url, semi_black, semi_white, RectExt, ScaleType},
     scene::{request_input, show_error, show_message, take_input},
     task::Task,
     ui::{button_hit, DRectButton, Dialog, LoadingParams, RectButton, Scroll, Ui},
@@ -63,7 +63,7 @@ struct FolderItem {
 
 pub struct FavoritesPage {
     icons: Arc<Icons>,
-    rank_icons: [SafeTexture; 8],
+    rank_icons: [Texture2D; 8],
 
     folders: Vec<FolderItem>,
     scroll: Scroll,
@@ -122,7 +122,7 @@ pub struct FavoritesPage {
 }
 
 impl FavoritesPage {
-    pub fn new(icons: Arc<Icons>, rank_icons: [SafeTexture; 8], active_folder: Option<usize>, chosen_cover: Option<Result<i32, String>>) -> Self {
+    pub fn new(icons: Arc<Icons>, rank_icons: [Texture2D; 8], active_folder: Option<usize>, chosen_cover: Option<Result<i32, String>>) -> Self {
         let mut page = Self {
             icons,
             rank_icons,
@@ -1121,7 +1121,7 @@ impl Page for FavoritesPage {
                     ui.dy(-ui.top + 0.03);
                     let s = 0.08;
                     let r = Rect::new(-s, 0., s, s);
-                    ui.fill_rect(r, (*self.icons.menu, r, ScaleType::Fit, WHITE));
+                    ui.fill_rect(r, (&self.icons.menu, r, ScaleType::Fit, WHITE));
                     self.operations_menu_btn.set(ui, r);
                     if self.need_show_operations_menu {
                         self.need_show_operations_menu = false;
@@ -1133,7 +1133,7 @@ impl Page for FavoritesPage {
                     }
                     if get_data().collection_by_index(index).is_owned() {
                         ui.dx(-r.w - 0.03);
-                        ui.fill_rect(r, (*self.icons.edit, r, ScaleType::Fit, WHITE));
+                        ui.fill_rect(r, (&self.icons.edit, r, ScaleType::Fit, WHITE));
                         self.edit_btn.set(ui, r);
                         if self.need_show_edit_menu {
                             self.need_show_edit_menu = false;
@@ -1149,9 +1149,9 @@ impl Page for FavoritesPage {
                         r,
                         (
                             if get_data().collection_by_index(index).id.is_some() {
-                                *self.icons.cloud_check
+                                &self.icons.cloud_check
                             } else {
-                                *self.icons.cloud_none
+                                &self.icons.cloud_none
                             },
                             r,
                             ScaleType::Fit,
@@ -1167,12 +1167,12 @@ impl Page for FavoritesPage {
                         self.cloud_menu.show(ui, t, Rect::new(r.x - d, r.bottom() + 0.02, r.w + d, h));
                     }
                     ui.dx(-r.w - 0.03);
-                    ui.fill_rect(r, (*self.icons.info, r, ScaleType::Fit));
+                    ui.fill_rect(r, (&self.icons.info, r, ScaleType::Fit));
                     self.info_btn.set(ui, r);
 
                     ui.dx(-r.w - 0.03);
                     if self.fetch_like_task.is_some() {
-                        ui.fill_rect(r, (*self.icons.heart_outline, r, ScaleType::Fit, semi_white(0.4)));
+                        ui.fill_rect(r, (&self.icons.heart_outline, r, ScaleType::Fit, semi_white(0.4)));
                         let ct = r.center();
                         ui.loading(
                             ct.x,
@@ -1187,7 +1187,7 @@ impl Page for FavoritesPage {
                         );
                     } else if get_data().collection_by_index(index).id.is_some() {
                         let icon = if self.liked { &self.icons.heart } else { &self.icons.heart_outline };
-                        ui.fill_rect(r, (**icon, r, ScaleType::Fit, if self.liked { ORANGE } else { WHITE }));
+                        ui.fill_rect(r, (icon, r, ScaleType::Fit, if self.liked { ORANGE } else { WHITE }));
                         self.like_btn.set(ui, r);
                     }
                 });

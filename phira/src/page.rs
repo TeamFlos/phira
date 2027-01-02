@@ -40,7 +40,7 @@ use image::DynamicImage;
 use macroquad::prelude::*;
 use prpr::{
     core::{Resource, BOLD_FONT},
-    ext::{semi_black, semi_white, SafeTexture, ScaleType, BLACK_TEXTURE},
+    ext::{semi_black, semi_white, ScaleType, BLACK_TEXTURE},
     fs,
     scene::{NextScene, Scene},
     task::Task,
@@ -85,7 +85,7 @@ pub fn illustration_task(notify: Arc<Notify>, path: String, full: bool) -> Task<
     })
 }
 
-pub fn local_illustration(path: String, def: SafeTexture, full: bool) -> Illustration {
+pub fn local_illustration(path: String, def: Texture2D, full: bool) -> Illustration {
     let notify = Arc::new(Notify::new());
     Illustration {
         texture: (def.clone(), def),
@@ -114,10 +114,10 @@ type IllustrationTask = Task<Result<(DynamicImage, Option<DynamicImage>)>>;
 
 #[derive(Clone)]
 pub struct Illustration {
-    pub texture: (SafeTexture, SafeTexture),
+    pub texture: (Texture2D, Texture2D),
     pub notify: Arc<Notify>,
     pub task: Option<IllustrationTask>,
-    pub loaded: Arc<Mutex<Option<(SafeTexture, SafeTexture)>>>,
+    pub loaded: Arc<Mutex<Option<(Texture2D, Texture2D)>>>,
     pub load_time: f32,
 }
 
@@ -152,7 +152,7 @@ impl Illustration {
         }
     }
 
-    pub fn from_done(tex: SafeTexture) -> Self {
+    pub fn from_done(tex: Texture2D) -> Self {
         Self {
             texture: (tex.clone(), tex),
             notify: Arc::default(),
@@ -201,7 +201,7 @@ impl Illustration {
     }
 
     pub fn shading(&self, r: Rect, t: f32) -> impl Shading {
-        (*self.texture.0, r, ScaleType::CropCenter, semi_white(self.alpha(t))).into_shading()
+        (&self.texture.0, r, ScaleType::CropCenter, semi_white(self.alpha(t))).into_shading()
     }
 }
 
@@ -443,7 +443,7 @@ pub struct SharedState {
     pub fader: Fader,
     pub charts_local: Vec<ChartItem>,
 
-    pub icons: [SafeTexture; 8],
+    pub icons: [Texture2D; 8],
 }
 
 thread_local! {

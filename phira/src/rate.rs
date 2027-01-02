@@ -4,7 +4,7 @@ use crate::page::Fader;
 use macroquad::prelude::*;
 use prpr::{
     core::BOLD_FONT,
-    ext::{semi_black, semi_white, RectExt, SafeTexture, ScaleType},
+    ext::{semi_black, semi_white, RectExt, ScaleType},
     ui::{DRectButton, Ui},
 };
 
@@ -35,7 +35,7 @@ impl Rate {
         }
     }
 
-    pub fn render(&mut self, ui: &mut Ui, icon_star: &SafeTexture) -> Rect {
+    pub fn render(&mut self, ui: &mut Ui, icon_star: &Texture2D) -> Rect {
         let wr = Ui::dialog_rect();
         ui.scope(|ui| {
             ui.dx(wr.center().x);
@@ -61,12 +61,12 @@ impl Rate {
                 let pos = (i as f32 - 2.) * (pad + s);
                 let r = Rect::new(pos, s / 2., 0., 0.).feather(s / 2.);
                 if self.score >= (i + 1) * 2 {
-                    ui.fill_rect(r, (**icon_star, r, ScaleType::Fit));
+                    ui.fill_rect(r, (icon_star, r, ScaleType::Fit));
                 } else {
-                    ui.fill_rect(r, (**icon_star, r, ScaleType::Fit, cc));
+                    ui.fill_rect(r, (icon_star, r, ScaleType::Fit, cc));
                     if self.score == i * 2 + 1 {
                         let hr = Rect { w: r.w / 2., ..r };
-                        ui.fill_rect(hr, (**icon_star, r, ScaleType::Fit));
+                        ui.fill_rect(hr, (icon_star, r, ScaleType::Fit));
                     }
                 }
             }
@@ -79,7 +79,7 @@ pub struct RateDialog {
     fader: Fader,
     show: bool,
 
-    icon_star: SafeTexture,
+    icon_star: Texture2D,
 
     btn_cancel: DRectButton,
     btn_confirm: DRectButton,
@@ -92,7 +92,7 @@ pub struct RateDialog {
 }
 
 impl RateDialog {
-    pub fn new(icon_star: SafeTexture, range: bool) -> Self {
+    pub fn new(icon_star: Texture2D, range: bool) -> Self {
         Self {
             fader: Fader::new().with_distance(-0.4).with_time(0.5),
             show: false,

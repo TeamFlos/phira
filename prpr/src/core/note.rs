@@ -57,7 +57,7 @@ pub struct RenderConfig<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_tex(res: &Resource, texture: Texture2D, order: i8, x: f32, y: f32, color: Color, mut params: DrawTextureParams, clip: bool) {
+fn draw_tex(res: &Resource, texture: &Texture2D, order: i8, x: f32, y: f32, color: Color, mut params: DrawTextureParams, clip: bool) {
     let Vec2 { x: w, y: h } = params.dest_size.unwrap();
     if h < 0. {
         return;
@@ -79,7 +79,7 @@ fn draw_tex(res: &Resource, texture: Texture2D, order: i8, x: f32, y: f32, color
     params.flip_y = true;
     draw_tex_pts(res, texture, order, p, color, params);
 }
-fn draw_tex_pts(res: &Resource, texture: Texture2D, order: i8, p: [Point; 4], color: Color, params: DrawTextureParams) {
+fn draw_tex_pts(res: &Resource, texture: &Texture2D, order: i8, p: [Point; 4], color: Color, params: DrawTextureParams) {
     let mut p = p.map(|it| res.world_to_screen(it));
     if p[0].x.min(p[1].x.min(p[2].x.min(p[3].x))) > 1.
         || p[0].x.max(p[1].x.max(p[2].x.max(p[3].x))) < -1.
@@ -108,10 +108,10 @@ fn draw_tex_pts(res: &Resource, texture: Texture2D, order: i8, p: [Point; 4], co
     ];
     res.note_buffer
         .borrow_mut()
-        .push((order, texture.raw_miniquad_texture_handle().gl_internal_id()), vertices);
+        .push((order, crate::ext::gl_tex_id(texture.raw_miniquad_id())), vertices);
 }
 
-fn draw_center(res: &Resource, tex: Texture2D, order: i8, scale: f32, color: Color) {
+fn draw_center(res: &Resource, tex: &Texture2D, order: i8, scale: f32, color: Color) {
     let hf = vec2(scale, tex.height() * scale / tex.width());
     draw_tex(
         res,
@@ -260,12 +260,12 @@ impl Note {
             }
             color.a *= mod_alpha as f32;
             res.with_model(self.now_transform(res, ctrl_obj, base as f32, config.incline_sin), |res| {
-                draw_center(res, tex, order, scale, color);
+                draw_center(res, &tex, order, scale, color);
             });
         };
         match self.kind {
             NoteKind::Click => {
-                draw(res, *style.click);
+                draw(res, style.click.clone());
             }
             NoteKind::Hold { end_time, end_height } => {
                 res.with_model(self.now_transform(res, ctrl_obj, 0., 0.), |res| {
@@ -293,11 +293,11 @@ impl Note {
                     // TODO (end_height - height) is not always total height
                     draw_tex(
                         res,
-                        **(if res.res_pack.info.hold_repeat {
+                        if res.res_pack.info.hold_repeat {
                             style.hold_body.as_ref().unwrap()
                         } else {
                             tex
-                        }),
+                        },
                         order,
                         -scale,
                         bottom,
@@ -324,7 +324,7 @@ impl Note {
                         let hf = vec2(scale, r.h / r.w * scale * ratio);
                         draw_tex(
                             res,
-                            **tex,
+                            tex,
                             order,
                             -scale,
                             bottom - if res.res_pack.info.hold_compact { hf.y } else { hf.y * 2. },
@@ -342,7 +342,7 @@ impl Note {
                     let hf = vec2(scale, r.h / r.w * scale * ratio);
                     draw_tex(
                         res,
-                        **tex,
+                        tex,
                         order,
                         -scale,
                         top - if res.res_pack.info.hold_compact { hf.y } else { 0. },
@@ -357,10 +357,10 @@ impl Note {
                 });
             }
             NoteKind::Flick => {
-                draw(res, *style.flick);
+                draw(res, style.flick.clone());
             }
             NoteKind::Drag => {
-                draw(res, *style.drag);
+                draw(res, style.drag.clone());
             }
         }
     }
@@ -382,9 +382,9 @@ impl BadNote {
             draw_center(
                 res,
                 match &self.kind {
-                    NoteKind::Click => *style.click,
-                    NoteKind::Drag => *style.drag,
-                    NoteKind::Flick => *style.flick,
+                    NoteKind::Click => &style.click,
+                    NoteKind::Drag => &style.drag,
+                    NoteKind::Flick => &style.flick,
                     _ => unreachable!(),
                 },
                 self.kind.order(),

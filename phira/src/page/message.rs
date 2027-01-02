@@ -15,7 +15,7 @@ use anyhow::Result;
 use chrono::Local;
 use macroquad::prelude::*;
 use prpr::{
-    ext::{open_url, semi_black, semi_white, RectExt, SafeTexture},
+    ext::{open_url, semi_black, semi_white, RectExt},
     scene::show_error,
     task::Task,
     ui::{DRectButton, Scroll, Ui},
@@ -35,11 +35,11 @@ pub struct MessagePage {
     sf: SFader,
     chart_task: Option<Task<Result<Arc<Chart>>>>,
     icons: Arc<Icons>,
-    rank_icons: [SafeTexture; 8],
+    rank_icons: [Texture2D; 8],
 }
 
 impl MessagePage {
-    pub fn new(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Self {
+    pub fn new(icons: Arc<Icons>, rank_icons: [Texture2D; 8]) -> Self {
         Self {
             msgs: None,
             load_task: None,

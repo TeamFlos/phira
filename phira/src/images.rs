@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
 use image::imageops::thumbnail;
 use image::DynamicImage;
-use prpr::ext::SafeTexture;
+use macroquad::prelude::Texture2D;
+use prpr::ext::TextureExt;
 use std::future::Future;
 use std::path::Path;
 
@@ -10,11 +11,11 @@ pub const THUMBNAIL_HEIGHT: u32 = 200;
 
 pub struct Images;
 impl Images {
-    pub fn into_texture(tex: (DynamicImage, Option<DynamicImage>)) -> (SafeTexture, SafeTexture) {
+    pub fn into_texture(tex: (DynamicImage, Option<DynamicImage>)) -> (Texture2D, Texture2D) {
         match tex {
-            (thumb, Some(full)) => (thumb.into(), full.into()),
+            (thumb, Some(full)) => (Texture2D::from_dynamic_image(thumb), Texture2D::from_dynamic_image(full)),
             (thumb, None) => {
-                let tex: SafeTexture = thumb.into();
+                let tex = Texture2D::from_dynamic_image(thumb);
                 (tex.clone(), tex)
             }
         }

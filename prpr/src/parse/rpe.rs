@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use image::{codecs::gif, AnimationDecoder, DynamicImage, ImageError};
-use macroquad::prelude::{Color, WHITE};
+use macroquad::prelude::{Color, Texture2D, WHITE};
+use macroquad::window::get_internal_gl;
 use sasa::AudioClip;
 use serde::{Deserialize, Deserializer};
 use std::{any::Any, cell::RefCell, collections::HashMap, future::IntoFuture, io::Cursor, rc::Rc, str::FromStr, time::Duration};
@@ -13,7 +14,7 @@ use crate::{
         HitSoundMap, IntClampedTween, IntStaticTween, JudgeLine, JudgeLineCache, JudgeLineKind, Keyframe, Note, NoteKind, Object, StaticTween,
         Triple, TweenFunction, Tweenable, UIElement, EPS, HEIGHT_RATIO,
     },
-    ext::{NotNanExt, SafeTexture},
+    ext::{NotNanExt, TextureExt},
     fs::FileSystem,
     judge::{HitSound, JudgeStatus},
     parse::ParseWarnings,
@@ -645,7 +646,7 @@ async fn parse_judge_line(
     use_rpe_170_speed: bool,
     bezier_map: &BezierMap,
     hitsounds: &mut HitSoundMap,
-    line_texture_map: &mut HashMap<String, SafeTexture>,
+    line_texture_map: &mut HashMap<String, Texture2D>,
 ) -> Result<JudgeLine> {
     let event_layers: Vec<_> = rpe.event_layers.into_iter().flatten().collect();
     fn events_with_factor(
@@ -745,10 +746,10 @@ async fn parse_judge_line(
                     .into_future()
                     .await??
                     .into_iter()
-                    .map(|frame| -> (u128, SafeTexture) {
+                    .map(|frame| -> (u128, Texture2D) {
                         let frame = frame.unwrap();
                         let delay: Duration = frame.delay().into();
-                        (delay.as_millis(), SafeTexture::from(DynamicImage::ImageRgba8(frame.into_buffer())))
+                        (delay.as_millis(), Texture2D::from_dynamic_image(DynamicImage::ImageRgba8(frame.into_buffer())))
                     })
                     .collect(),
                 );
@@ -756,10 +757,12 @@ async fn parse_judge_line(
                 let events = parse_gif_events(r, events, bezier_map, &frames).with_context(|| ptl!("gif-events-parse-failed"))?;
                 JudgeLineKind::TextureGif(events, frames, rpe.texture.clone())
             } else if let Some(texture) = line_texture_map.get(&rpe.texture) {
-                debug!("texture {} reused, id: {}", rpe.texture.clone(), texture.clone().into_inner().raw_miniquad_texture_handle().gl_internal_id());
+                debug!("texture {} reused, id: {:?}", rpe.texture.clone(), unsafe {
+                    get_internal_gl().quad_context.texture_raw_id(texture.raw_miniquad_id())
+                });
                 JudgeLineKind::Texture(texture.clone(), rpe.texture.clone())
             } else {
-                let texture = SafeTexture::from(image::load_from_memory(
+                let texture = Texture2D::from_dynamic_image(image::load_from_memory(
                     &fs.load_file(&rpe.texture)
                         .await
                         .with_context(|| ptl!("illustration-load-failed", "path" => rpe.texture.clone()))?,
@@ -769,10 +772,12 @@ async fn parse_judge_line(
                 JudgeLineKind::Texture(texture, rpe.texture.clone())
             }
         } else if let Some(texture) = line_texture_map.get(&rpe.texture) {
-            debug!("texture {} reused, id: {}", rpe.texture.clone(), texture.clone().into_inner().raw_miniquad_texture_handle().gl_internal_id());
+            debug!("texture {} reused, id: {:?}", rpe.texture.clone(), unsafe {
+                get_internal_gl().quad_context.texture_raw_id(texture.raw_miniquad_id())
+            });
             JudgeLineKind::Texture(texture.clone(), rpe.texture.clone())
         } else {
-            let texture = SafeTexture::from(image::load_from_memory(
+            let texture = Texture2D::from_dynamic_image(image::load_from_memory(
                 &fs.load_file(&rpe.texture)
                     .await
                     .with_context(|| ptl!("illustration-load-failed", "path" => rpe.texture.clone()))?,

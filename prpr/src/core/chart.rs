@@ -1,5 +1,5 @@
 use super::{BpmList, Effect, JudgeLine, JudgeLineKind, Matrix, Resource, UIElement, Vector};
-use crate::{core::Object, fs::FileSystem, judge::JudgeStatus, ui::Ui};
+use crate::{core::Object, ext::TextureExt, fs::FileSystem, judge::JudgeStatus, ui::Ui};
 use anyhow::{Context, Result};
 use macroquad::prelude::*;
 use nalgebra::Rotation2;
@@ -114,7 +114,9 @@ impl Chart {
     pub async fn load_textures(&mut self, fs: &mut dyn FileSystem) -> Result<()> {
         for line in &mut self.lines {
             if let JudgeLineKind::Texture(tex, path) = &mut line.kind {
-                *tex = image::load_from_memory(&fs.load_file(path).await.with_context(|| format!("failed to load illustration {path}"))?)?.into();
+                *tex = Texture2D::from_dynamic_image(image::load_from_memory(
+                    &fs.load_file(path).await.with_context(|| format!("failed to load illustration {path}"))?,
+                )?);
             }
         }
         Ok(())
@@ -195,18 +197,17 @@ impl Chart {
                     target.blit();
                 }
             }
-            if !res.no_effect {
-                let render = |res: &mut Resource| {
-                    for effect in &self.extra.effects {
-                        effect.render(res);
-                    }
-                };
-                if res.config.flip_x() {
-                    res.apply_model_of(&Matrix::identity().append_nonuniform_scaling(&Vector::new(-1., 1.)), render);
-                } else {
-                    render(res);
-                }
-            }
         });
+        if !res.no_effect {
+            // `chart_target` stores the scene bottom-up (row 0 = screen bottom) so
+            // `Effect` shaders keep standard bottom-up `uv.y` (0 = bottom, 1 = top).
+            // Flipping Y here cancels the negative camera zoom on `chart_target` while
+            // leaving X unflipped regardless of `flip_x`.
+            res.apply_model_of(&Matrix::identity().append_nonuniform_scaling(&Vector::new(1., -1.)), |res| {
+                for effect in &self.extra.effects {
+                    effect.render(res);
+                }
+            });
+        }
     }
 }

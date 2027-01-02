@@ -16,7 +16,7 @@ use nalgebra::Vector2;
 use parse::Expr;
 use prpr::{
     core::Matrix,
-    ext::{semi_black, semi_white, RectExt, SafeTexture, ScaleType},
+    ext::{semi_black, semi_white, RectExt, ScaleType, TextureExt},
     scene::NextScene,
     task::Task,
     ui::{RectButton, Ui},
@@ -181,7 +181,7 @@ pub struct ImageConfig {
 pub struct Image {
     config: ImageConfig,
     task: RefCell<Option<Task<Result<DynamicImage>>>>,
-    tex: RefCell<Option<SafeTexture>>,
+    tex: RefCell<Option<Texture2D>>,
 }
 
 impl Image {
@@ -206,7 +206,7 @@ impl Element for Image {
         if let Some(task) = guard.as_mut() {
             if let Some(res) = task.take() {
                 match res {
-                    Ok(val) => *self.tex.borrow_mut() = Some(val.into()),
+                    Ok(val) => *self.tex.borrow_mut() = Some(Texture2D::from_dynamic_image(val)),
                     Err(err) => {
                         warn!(url = c.url.url, ?err, "failed to load image");
                     }
@@ -217,7 +217,7 @@ impl Element for Image {
         }
         let r = c.r.eval(uml)?.rect()?;
         if let Some(tex) = self.tex.borrow().as_ref() {
-            ui.fill_rect(r, (**tex, r, c.t, c.c.0));
+            ui.fill_rect(r, (tex, r, c.t, c.c.0));
         }
         Ok(Var::Rect(r))
     }
@@ -267,7 +267,7 @@ pub struct Collection {
 }
 
 impl Collection {
-    pub fn new(icons: Arc<Icons>, rank_icons: [SafeTexture; 8], config: CollectionConfig) -> Self {
+    pub fn new(icons: Arc<Icons>, rank_icons: [Texture2D; 8], config: CollectionConfig) -> Self {
         let cid = config.cid;
         let mut charts_view = ChartsView::new(icons, rank_icons);
         charts_view.row_num = config.rn.0 as _;

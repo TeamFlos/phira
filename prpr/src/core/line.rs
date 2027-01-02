@@ -1,11 +1,11 @@
 use super::{chart::ChartSettings, object::CtrlObject, Anim, AnimFloat, BpmList, Matrix, Note, Object, Point, RenderConfig, Resource, Vector};
 use crate::{
-    ext::{get_viewport, NotNanExt, SafeTexture},
+    ext::{get_viewport, NotNanExt},
     judge::JudgeStatus,
     ui::Ui,
 };
+use macroquad::miniquad::{self, RenderPass, TextureParams, TextureWrap};
 use macroquad::prelude::*;
-use miniquad::{RenderPass, Texture, TextureParams, TextureWrap};
 use nalgebra::Rotation2;
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -40,18 +40,18 @@ impl UIElement {
 
 pub struct GifFrames {
     /// time of each frame in milliseconds
-    frames: Vec<(u128, SafeTexture)>,
+    frames: Vec<(u128, Texture2D)>,
     /// milliseconds
     total_time: u128,
 }
 
 impl GifFrames {
-    pub fn new(frames: Vec<(u128, SafeTexture)>) -> Self {
+    pub fn new(frames: Vec<(u128, Texture2D)>) -> Self {
         let total_time = frames.iter().map(|(time, _)| *time).sum();
         Self { frames, total_time }
     }
 
-    pub fn get_time_frame(&self, time: u128) -> &SafeTexture {
+    pub fn get_time_frame(&self, time: u128) -> &Texture2D {
         let mut time = time % self.total_time;
         for (t, frame) in &self.frames {
             if time < *t {
@@ -62,7 +62,7 @@ impl GifFrames {
         &self.frames.last().unwrap().1
     }
 
-    pub fn get_prog_frame(&self, prog: f32) -> &SafeTexture {
+    pub fn get_prog_frame(&self, prog: f32) -> &Texture2D {
         let time = (prog * self.total_time as f32) as u128;
         self.get_time_frame(time)
     }
@@ -76,7 +76,7 @@ impl GifFrames {
 pub enum JudgeLineKind {
     #[default]
     Normal,
-    Texture(SafeTexture, String),
+    Texture(Texture2D, String),
     TextureGif(Anim<f32>, GifFrames, String),
     Text(Anim<String>),
     Paint(Anim<f32>, RefCell<(Option<RenderPass>, bool)>),
@@ -267,7 +267,7 @@ impl JudgeLine {
                         }
                         let hf = vec2(texture.width(), texture.height());
                         draw_texture_ex(
-                            **texture,
+                            texture,
                             -hf.x / 2.,
                             -hf.y / 2.,
                             color,
@@ -285,7 +285,7 @@ impl JudgeLine {
                         color.a = alpha.max(0.0);
                         let hf = vec2(frame.width(), frame.height());
                         draw_texture_ex(
-                            **frame,
+                            frame,
                             -hf.x / 2.,
                             -hf.y / 2.,
                             color,
@@ -312,17 +312,16 @@ impl JudgeLine {
                         let vp = get_viewport();
                         let pass = *guard.0.get_or_insert_with(|| {
                             let ctx = &mut gl.quad_context;
-                            let tex = Texture::new_render_texture(
-                                ctx,
-                                TextureParams {
-                                    width: vp.2 as _,
-                                    height: vp.3 as _,
-                                    format: miniquad::TextureFormat::RGBA8,
-                                    filter: FilterMode::Linear,
-                                    wrap: TextureWrap::Clamp,
-                                },
-                            );
-                            RenderPass::new(ctx, tex, None)
+                            let tex = ctx.new_render_texture(TextureParams {
+                                width: vp.2 as _,
+                                height: vp.3 as _,
+                                format: miniquad::TextureFormat::RGBA8,
+                                min_filter: FilterMode::Linear,
+                                mag_filter: FilterMode::Linear,
+                                wrap: TextureWrap::Clamp,
+                                ..Default::default()
+                            });
+                            ctx.new_render_pass(tex, None)
                         });
                         gl.flush();
                         let old_pass = gl.quad_gl.get_active_render_pass();
@@ -348,10 +347,10 @@ impl JudgeLine {
                 let guard = state.borrow_mut();
                 if guard.1 {
                     let ctx = unsafe { get_internal_gl() }.quad_context;
-                    let tex = guard.0.as_ref().unwrap().texture(ctx);
+                    let tex = ctx.render_pass_texture(*guard.0.as_ref().unwrap());
                     let top = 1. / res.aspect_ratio;
                     draw_texture_ex(
-                        Texture2D::from_miniquad_texture(tex),
+                        &Texture2D::from_miniquad_texture(tex),
                         -1.,
                         -top,
                         WHITE,

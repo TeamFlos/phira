@@ -12,7 +12,7 @@ use crate::{
     bin::BinaryReader,
     config::{Config, Mods},
     core::{copy_fbo, BadNote, Chart, ChartExtra, Effect, Point, Resource, UIElement, Vector, PGR_FONT},
-    ext::{parse_time, screen_aspect, semi_white, RectExt, SafeTexture, ScaleType},
+    ext::{parse_time, screen_aspect, semi_white, RectExt, ScaleType},
     fs::FileSystem,
     info::{ChartFormat, ChartInfo},
     judge::Judge,
@@ -240,8 +240,8 @@ impl GameScene {
         mut config: Config,
         mut fs: Box<dyn FileSystem>,
         player: Option<BasicPlayer>,
-        background: SafeTexture,
-        illustration: SafeTexture,
+        background: Texture2D,
+        illustration: Texture2D,
         upload_fn: Option<UploadFn>,
         update_fn: Option<UpdateFn>,
         save_fn: Option<SaveFn>,
@@ -364,7 +364,8 @@ impl GameScene {
     }
 
     fn touch_scale(&self) -> f32 {
-        (screen_width() / screen_height()) / self.res.aspect_ratio
+        let (w, h) = crate::ext::screen_size();
+        (w / h) / self.res.aspect_ratio
     }
 
     fn ui(&mut self, ui: &mut Ui, tm: &mut TimeManager) -> Result<()> {
@@ -416,6 +417,7 @@ impl GameScene {
         }
         ui.alpha(res.alpha, |ui| {
             ui.text("MAGIC BUGFIX TEXT").color(Color::new(0., 0., 0., 0.)).draw();
+            ui.text("").draw_using(&PGR_FONT);
             if tm.now() as f32 - self.pause_first_time <= PAUSE_CLICK_INTERVAL {
                 ui.fill_circle(pause_center.x, pause_center.y, 0.05, Color::new(1., 1., 1., 0.5));
             }
@@ -513,8 +515,6 @@ impl GameScene {
                     });
                 }
             }
-            // magic to make score visible, refer to phira/src/rate.rs#L219
-            ui.text("").draw_using(&PGR_FONT);
             let lf = -1. + margin;
             let bt = -top - eps * 2.8 + (1. - p) * 0.4;
             let scale_point = legacy_aui.then(|| {
@@ -562,7 +562,7 @@ impl GameScene {
             let w = 0.05;
             let no_retry = self.mode == GameMode::NoRetry;
             draw_texture_ex(
-                *res.icon_back,
+                &res.icon_back,
                 -s * 3. - w,
                 -s + o,
                 c,
@@ -573,9 +573,9 @@ impl GameScene {
             );
             let r = Rect::new(0., o, 0., 0.).feather(s);
             let disabled_color = semi_white(res.alpha * 0.4);
-            ui.fill_rect(r, (*res.icon_retry, r.feather(0.02), ScaleType::Fit, if no_retry { disabled_color } else { c }));
+            ui.fill_rect(r, (&res.icon_retry, r.feather(0.02), ScaleType::Fit, if no_retry { disabled_color } else { c }));
             draw_texture_ex(
-                *res.icon_resume,
+                &res.icon_resume,
                 s + w,
                 -s + o,
                 if self.dead { disabled_color } else { c },
@@ -902,18 +902,6 @@ impl Scene for GameScene {
                     }
                     tm.now()
                 } else {
-                    #[cfg(target_os = "windows")]
-                    {
-                        // wtf bro. why must particles exist on Windows?
-                        let emitter_config = self.res.emitter.emitter.config.clone();
-                        let emitter_square_config = self.res.emitter.emitter_square.config.clone();
-                        self.res.emitter.emitter.config.size = 0.0;
-                        self.res.emitter.emitter_square.config.size = 0.0;
-                        self.res.emitter.emitter.emit(vec2(0.0, 0.0), 1);
-                        self.res.emitter.emitter_square.emit(vec2(0.0, 0.0), 1);
-                        self.res.emitter.emitter.config = emitter_config;
-                        self.res.emitter.emitter_square.config = emitter_square_config;
-                    }
                     self.res.alpha = (1. - (1. - time / Self::BEFORE_TIME).powi(3)) as f32;
                     if self.mode == GameMode::Exercise {
                         self.exercise_range.start
@@ -1152,48 +1140,65 @@ impl Scene for GameScene {
 
         let res = &mut self.res;
         let asp = ui.viewport.2 as f32 / ui.viewport.3 as f32;
-        if res.update_size(ui.viewport) || self.mode == GameMode::View {
-            set_camera(&res.camera);
-        }
+        res.update_size(ui.viewport);
 
         let msaa = res.config.sample_count > 1;
-
-        let chart_onto = res
-            .chart_target
-            .as_ref()
-            .map(|it| if msaa { it.input() } else { it.output() })
-            .or(res.camera.render_target);
-        push_camera_state();
-        set_camera(&Camera2D {
-            zoom: vec2(1., -asp),
-            viewport: if res.chart_target.is_some() { None } else { Some(ui.viewport) },
-            render_target: chart_onto,
-            ..Default::default()
-        });
-        clear_background(BLACK);
-        draw_background(*res.background);
-        pop_camera_state();
-
-        let chart_target_vp = if res.chart_target.is_some() {
+        let has_chart_target = res.chart_target.is_some();
+        // Keep `chart_target` bottom-up (row 0 = screen bottom, matching macroquad 0.3 /
+        // OpenGL UV convention) so chart shaders see `uv.y = 0` at the bottom of the screen.
+        let target_y_sign = if has_chart_target { -1. } else { 1. };
+        let window_vp = if has_chart_target { None } else { Some(ui.viewport) };
+        let chart_vp = if has_chart_target {
             let vp = res.camera.viewport.unwrap();
             Some((vp.0 - ui.viewport.0, vp.1 - ui.viewport.1, vp.2, vp.3))
         } else {
             res.camera.viewport
         };
-        self.gl.quad_gl.render_pass(chart_onto.map(|it| it.render_pass));
-        self.gl.quad_gl.viewport(chart_target_vp);
+
+        if let Some(target) = &mut res.chart_target {
+            target.invalidate_secondary();
+        }
+
+        let chart_onto = res
+            .chart_target
+            .as_ref()
+            .map(|it| if msaa { it.input() } else { it.output() })
+            .or_else(|| res.camera.render_target.clone());
+
+        set_camera(&Camera2D {
+            zoom: vec2(1., asp * target_y_sign),
+            viewport: window_vp,
+            render_target: chart_onto.clone(),
+            ..Default::default()
+        });
+        clear_background(BLACK);
+        draw_background(&res.background);
+
+        set_camera(&Camera2D {
+            zoom: vec2(1., res.aspect_ratio * target_y_sign),
+            viewport: chart_vp,
+            render_target: chart_onto,
+            ..Default::default()
+        });
 
         let h = 1. / res.aspect_ratio;
         draw_rectangle(-1., -h, 2., h * 2., Color::new(0., 0., 0., res.alpha * res.info.background_dim));
 
         self.chart.render(ui, res);
 
-        self.gl.quad_gl.render_pass(
-            res.chart_target
-                .as_ref()
-                .map(|it| it.output().render_pass)
-                .or_else(|| res.camera.render_pass()),
-        );
+        let output_target = res
+            .chart_target
+            .as_ref()
+            .map(|it| it.output())
+            .or_else(|| res.camera.render_target.clone());
+        if has_chart_target {
+            set_camera(&Camera2D {
+                zoom: vec2(1., res.aspect_ratio * target_y_sign),
+                viewport: chart_vp,
+                render_target: output_target.clone(),
+                ..Default::default()
+            });
+        }
 
         self.bad_notes.retain(|dummy| dummy.render(res));
         let t = tm.real_time();
@@ -1204,53 +1209,49 @@ impl Scene for GameScene {
         self.ui(ui, tm)?;
         self.overlay_ui(ui, tm)?;
 
-        if self.mode == GameMode::TweakOffset {
-            push_camera_state();
-            self.gl.quad_gl.viewport(None);
-            set_camera(&Camera2D {
-                zoom: vec2(1., -screen_aspect()),
-                render_target: self.res.chart_target.as_ref().map(|it| it.output()).or(self.res.camera.render_target),
-                ..Default::default()
-            });
-            self.tweak_offset(ui, Self::interactive(&self.res, &self.state));
-            pop_camera_state();
-        }
-
         if !self.res.no_effect && !self.effects.is_empty() {
-            push_camera_state();
             set_camera(&Camera2D {
                 zoom: vec2(1., asp),
+                viewport: None,
+                render_target: output_target,
                 ..Default::default()
             });
             for e in &self.effects {
                 e.render(&mut self.res);
             }
-            pop_camera_state();
         }
+
         if msaa || !self.res.no_effect {
             // render the texture onto screen
             if let Some(target) = &self.res.chart_target {
-                self.gl.flush();
-                push_camera_state();
-                self.gl.quad_gl.viewport(None);
                 set_camera(&Camera2D {
                     zoom: vec2(1., asp),
-                    render_target: self.res.camera.render_target,
+                    render_target: self.res.camera.render_target.clone(),
                     viewport: Some(ui.viewport),
                     ..Default::default()
                 });
                 draw_texture_ex(
-                    target.output().texture,
+                    &target.output().texture,
                     -1.,
                     -ui.top,
                     WHITE,
                     DrawTextureParams {
                         dest_size: Some(vec2(2., ui.top * 2.)),
+                        flip_y: true,
                         ..Default::default()
                     },
                 );
-                pop_camera_state();
             }
+        }
+
+        if self.mode == GameMode::TweakOffset {
+            set_camera(&Camera2D {
+                zoom: vec2(1., asp),
+                viewport: Some(ui.viewport),
+                render_target: self.res.camera.render_target.clone(),
+                ..Default::default()
+            });
+            self.tweak_offset(ui, Self::interactive(&self.res, &self.state));
         }
         Ok(())
     }

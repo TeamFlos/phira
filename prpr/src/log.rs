@@ -2,7 +2,7 @@
 
 use chrono::{Duration, Local, NaiveDate};
 use colored::Colorize;
-use miniquad::{debug, error, info, trace, warn};
+use macroquad::miniquad::{debug, error, info, trace, warn};
 use std::{
     fs,
     io::{self, Seek, Write},

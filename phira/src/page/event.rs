@@ -9,7 +9,7 @@ use macroquad::prelude::*;
 use nalgebra::Rotation2;
 use prpr::{
     core::Tweenable,
-    ext::{semi_black, semi_white, RectExt, SafeTexture, ScaleType},
+    ext::{semi_black, semi_white, RectExt, ScaleType},
     scene::{show_error, NextScene},
     task::Task,
     ui::{button_hit_large, DRectButton, RectButton, Scroll, Ui},
@@ -53,13 +53,13 @@ pub struct EventPage {
     next_scene: Option<NextScene>,
 
     icons: Arc<Icons>,
-    rank_icons: [SafeTexture; 8],
+    rank_icons: [Texture2D; 8],
 }
 
 impl EventPage {
     pub const LB_PAD: f32 = 0.05;
 
-    pub fn new(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Self {
+    pub fn new(icons: Arc<Icons>, rank_icons: [Texture2D; 8]) -> Self {
         Self {
             fetch_task: Some(Task::new(async move { Ok(Client::query().send().await?.0) })),
             scroll: Scroll::new(),
@@ -206,10 +206,10 @@ impl Page for EventPage {
                 self.btn_down.set(ui, Rect::new(0., d, 0., 0.).feather(s));
                 self.index = (self.scroll.y_scroller.offset / (ui.top * 2.)).round() as usize;
                 ui.with(Rotation2::new(std::f32::consts::FRAC_PI_2).into(), |ui| {
-                    ui.fill_rect(r, (*self.icons.back, r, ScaleType::CropCenter, semi_white(if self.index == 0 { 0.3 } else { 1. })));
+                    ui.fill_rect(r, (&self.icons.back, r, ScaleType::CropCenter, semi_white(if self.index == 0 { 0.3 } else { 1. })));
                 });
                 ui.with(Rotation2::new(-std::f32::consts::FRAC_PI_2).into(), |ui| {
-                    ui.fill_rect(r, (*self.icons.back, r, ScaleType::CropCenter, semi_white(if self.index + 1 >= events.len() { 0.3 } else { 1. })));
+                    ui.fill_rect(r, (&self.icons.back, r, ScaleType::CropCenter, semi_white(if self.index + 1 >= events.len() { 0.3 } else { 1. })));
                 });
                 if events.is_empty() {
                     ui.text(ttl!("list-empty")).anchor(0.5, 0.5).no_baseline().size(1.4).draw();

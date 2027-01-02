@@ -28,16 +28,18 @@ mod uml;
 use anyhow::Result;
 use data::Data;
 use macroquad::prelude::*;
+#[cfg(closed)]
+use prpr::ext::TextureExt;
 use prpr::{
     build_conf,
     core::{init_assets, PGR_FONT},
-    ext::SafeTexture,
     log,
     scene::show_error,
     time::TimeManager,
     ui::{cleanup_audio, FontArc, TextPainter},
     Main,
 };
+
 #[cfg(not(feature = "hykb"))]
 use prpr_l10n::GLOBAL;
 use prpr_l10n::{set_prefered_locale, LANGS};
@@ -74,12 +76,12 @@ pub async fn load_res(name: &str) -> Vec<u8> {
 }
 
 #[allow(unused)]
-pub async fn load_res_tex(name: &str) -> SafeTexture {
+pub async fn load_res_tex(name: &str) -> Texture2D {
     #[cfg(closed)]
     {
         let bytes = load_res(name).await;
         let image = image::load_from_memory(&bytes).unwrap();
-        image.into()
+        Texture2D::from_dynamic_image(image)
     }
     #[cfg(not(closed))]
     prpr::ext::BLACK_TEXTURE.clone()
@@ -241,10 +243,8 @@ async fn the_main() -> Result<()> {
         rx
     };
 
-    unsafe { get_internal_gl() }
-        .quad_context
-        .display_mut()
-        .set_pause_resume_listener(on_pause_resume);
+    #[cfg(target_os = "ios")]
+    miniquad::window::set_pause_resume_listener(on_pause_resume);
     once_cell::sync::Lazy::force(&prpr::ext::BLACK_TEXTURE);
 
     let pgr_font = FontArc::try_from_vec(load_file("phigros.ttf").await?)?;
@@ -305,7 +305,6 @@ async fn the_main() -> Result<()> {
                     main.resume()?;
                 }
             }
-            prpr::ext::flush_pending_texture_deletions();
             Ok(())
         }));
         match res {
@@ -387,6 +386,7 @@ pub extern "C" fn quad_main() {
     cleanup_audio();
 }
 
+#[cfg(target_os = "ios")]
 fn on_pause_resume(pause: bool) {
     if let Some(tx) = MESSAGES_TX.lock().unwrap().as_mut() {
         let _ = tx.send(pause);

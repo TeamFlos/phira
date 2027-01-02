@@ -1583,17 +1583,19 @@ dependencies = [
 
 [[package]]
 name = "hms-opengtx-binding"
-version = "0.1.2"
-source = "git+https://github.com/ohos-rs/ohos-native-bindings#93fa86c973d99b1b5b9b26135dc761ea8b9d52f8"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1398fdadc29fee3ba57e04ea5181b0e8624976c8f1b0068edf0333e74042d9c"
 dependencies = [
  "hms-opengtx-sys",
- "ohos-enum-derive 0.1.1 (git+https://github.com/ohos-rs/ohos-native-bindings)",
+ "ohos-enum-derive",
 ]
 
 [[package]]
 name = "hms-opengtx-sys"
-version = "0.1.2"
-source = "git+https://github.com/ohos-rs/ohos-native-bindings#93fa86c973d99b1b5b9b26135dc761ea8b9d52f8"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3491070f6d64e1db25cffff4b6b4a67a2938448903f24c2a7a470520dc0a68f0"
 
 [[package]]
 name = "http"
@@ -2332,10 +2334,9 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "macroquad"
-version = "0.3.25"
-source = "git+https://github.com/Mivik/prpr-macroquad?rev=2150130#21501308401100243c1be43de9c92a51ef54b3f4"
+version = "0.4.16"
+source = "git+https://github.com/TeamFlos/prpr-macroquad?rev=4d2b611#4d2b611110106e141a03f6b15f6395ff5a64ffd3"
 dependencies = [
- "bumpalo",
  "fontdue",
  "glam 0.30.10",
  "image",
@@ -2346,8 +2347,8 @@ dependencies = [
 
 [[package]]
 name = "macroquad_macro"
-version = "0.1.7"
-source = "git+https://github.com/Mivik/prpr-macroquad?rev=2150130#21501308401100243c1be43de9c92a51ef54b3f4"
+version = "0.1.8"
+source = "git+https://github.com/TeamFlos/prpr-macroquad?rev=4d2b611#4d2b611110106e141a03f6b15f6395ff5a64ffd3"
 
 [[package]]
 name = "malloc_buf"
@@ -2424,8 +2425,8 @@ checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
 name = "miniquad"
-version = "0.3.15"
-source = "git+https://github.com/Mivik/prpr-miniquad?rev=138679c#138679cab57d84637bbada4d7eef54da34c2871a"
+version = "0.4.10"
+source = "git+https://github.com/TeamFlos/prpr-miniquad?rev=3520eaa#3520eaae9e872d8fe09ee4b09302b04a3ce9848b"
 dependencies = [
  "hms-opengtx-binding",
  "jni 0.21.1",
@@ -2436,7 +2437,7 @@ dependencies = [
  "napi-ohos",
  "ndk-context",
  "ndk-sys 0.2.2",
- "objc",
+ "objc-rs",
  "ohos-bundle-binding",
  "ohos-hilog-binding",
  "ohos-ime-binding",
@@ -2779,10 +2780,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0d354e9a302760d07e025701d40534f17dd1fe4c4db955b4e3bd2907c63bdee"
 
 [[package]]
-name = "objc"
-version = "0.2.7"
+name = "objc-rs"
+version = "0.2.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "915b1b472bc21c53464d6c8461c9d3af805ba1ef837e1cac254428f4a77177b1"
+checksum = "64a1e7069a2525126bf12a9f1f7916835fafade384fb27cabf698e745e2a1eb8"
 dependencies = [
  "malloc_buf",
 ]
@@ -3057,7 +3058,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "99cef7adee31f6fdac89222a69e94df5236cf4ca049a23e380a1065f9141acb6"
 dependencies = [
  "ohos-arkui-input-sys",
- "ohos-enum-derive 0.1.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "ohos-enum-derive",
 ]
 
 [[package]]
@@ -3111,20 +3112,9 @@ dependencies = [
 
 [[package]]
 name = "ohos-enum-derive"
-version = "0.1.1"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfaa27b9a5519879fcccdb845993e2d2c28df2f84e60f1016bad4557458a4889"
-dependencies = [
- "convert_case 0.6.0",
- "proc-macro2",
- "quote",
- "syn",
-]
-
-[[package]]
-name = "ohos-enum-derive"
-version = "0.1.1"
-source = "git+https://github.com/ohos-rs/ohos-native-bindings#93fa86c973d99b1b5b9b26135dc761ea8b9d52f8"
+checksum = "0751bfcba57423d5550396ef59a1f8d740f89e091143136b89f4a5a023d600a1"
 dependencies = [
  "convert_case 0.6.0",
  "proc-macro2",
@@ -3171,12 +3161,12 @@ dependencies = [
 
 [[package]]
 name = "ohos-ime-binding"
-version = "0.1.2"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b69f3e94816c243aaba0e55f230f87edc19e33c0f9397bfa56c64acb54f776a"
+checksum = "a09e0a0b3844744535309aaf246df1e8c52fb1107631b3f7ddbfc275a0314bd3"
 dependencies = [
+ "ohos-enum-derive",
  "ohos-input-method-sys",
- "ohos_enum_macro 0.1.0",
 ]
 
 [[package]]
@@ -3196,9 +3186,9 @@ checksum = "50f981d2633b0b00f22ffc0a59c5ddead29c99dd285b049eeee2f576eafe53aa"
 
 [[package]]
 name = "ohos-input-method-sys"
-version = "0.1.1"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "225be105b169f45a2bca86498988c1877568d82542c013b345d605eb915e48ae"
+checksum = "8cf38704ff06be3ca77de9595511c6462dc3c4f3cc02ebe0c0b5fa10aecc3357"
 
 [[package]]
 name = "ohos-input-sys"
@@ -3290,7 +3280,7 @@ dependencies = [
  "napi-ohos",
  "napi-sys-ohos",
  "ohos-arkui-input-binding",
- "ohos-enum-derive 0.1.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "ohos-enum-derive",
  "ohos-xcomponent-sys",
  "raw-window-handle",
 ]
@@ -3502,7 +3492,6 @@ dependencies = [
  "lru",
  "lyon",
  "macroquad",
- "miniquad",
  "nalgebra",
  "napi-derive-ohos",
  "napi-ohos",
@@ -3789,7 +3778,6 @@ dependencies = [
  "lru",
  "lyon",
  "macroquad",
- "miniquad",
  "miniz_oxide 0.9.1",
  "nalgebra",
  "ndk-context",

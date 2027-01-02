@@ -6,7 +6,7 @@ use anyhow::Result;
 use macroquad::prelude::*;
 use prpr::{
     core::Tweenable,
-    ext::{poll_future, semi_black, semi_white, LocalTask, RectExt, SafeTexture},
+    ext::{poll_future, semi_black, semi_white, LocalTask, RectExt},
     scene::NextScene,
     ui::{RectButton, Scroll, Ui},
 };
@@ -24,7 +24,7 @@ struct Transit {
     r: Rect,
     ir: Rect,
     t: f32,
-    illu: SafeTexture,
+    illu: Texture2D,
 }
 
 pub struct CollectionPage {
@@ -65,7 +65,7 @@ impl CollectionPage {
                 };
                 res.push(CollectionItem {
                     id: "@".to_owned(),
-                    illu: Illustration::from_done(Texture2D::from_rgba8(1, 1, &[211, 211, 211, 255]).into()),
+                    illu: Illustration::from_done(Texture2D::from_rgba8(1, 1, &[211, 211, 211, 255])),
                     title: tl!("wait-for-more").into_owned(),
                     btn: RectButton::new(),
                 });
@@ -205,7 +205,7 @@ impl Page for CollectionPage {
             let r = tr.r;
             let r = Rect::new(f32::tween(&r.x, &sr.x, xp), f32::tween(&r.y, &sr.y, yp), f32::tween(&r.w, &sr.w, xp), f32::tween(&r.h, &sr.h, yp));
             let ir = Rect::tween(&tr.ir, &sr, xp);
-            ui.fill_rect(r, (*tr.illu, ir));
+            ui.fill_rect(r, (&tr.illu, ir));
             ui.fill_rect(r, semi_black(0.2 + 0.1 * p));
             if p >= 1. && tr.t > 0. {
                 self.ok_to_transit = true;

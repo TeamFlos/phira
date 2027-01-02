@@ -13,7 +13,7 @@ mod loading;
 pub use loading::{BasicPlayer, LoadingScene, SaveFn, UpdateFn, UploadFn};
 
 use crate::{
-    ext::{draw_image, screen_aspect, LocalTask, SafeTexture, ScaleType},
+    ext::{draw_image, screen_aspect, LocalTask, ScaleType},
     judge::Judge,
     time::TimeManager,
     ui::{BillBoard, Dialog, Message, MessageHandle, MessageKind, TextPainter, Ui},
@@ -363,7 +363,7 @@ pub trait RenderTargetChooser {
 }
 impl RenderTargetChooser for Option<RenderTarget> {
     fn choose(&mut self) -> Option<RenderTarget> {
-        *self
+        self.clone()
     }
 }
 impl<F: FnMut() -> Option<RenderTarget>> RenderTargetChooser for F {
@@ -392,7 +392,7 @@ impl Main {
         let last_update_time = tm.now();
         macro_rules! load_tex {
             ($path:literal) => {
-                SafeTexture::from(Texture2D::from_image(&load_image($path).await?))
+                Texture2D::from_image(&load_image($path).await?)
             };
         }
         let icons = [load_tex!("info.png"), load_tex!("warn.png"), load_tex!("ok.png"), load_tex!("error.png")];
@@ -599,7 +599,7 @@ impl Main {
     }
 }
 
-fn draw_background(tex: Texture2D) {
+fn draw_background(tex: &Texture2D) {
     let asp = screen_aspect();
     let top = 1. / asp;
     draw_image(tex, Rect::new(-1., -top, 2., top * 2.), ScaleType::CropCenter);
