@@ -29,7 +29,11 @@ impl SwrContext {
         unsafe { ffi::swr_get_delay(self.0.as_ref(), base) }
     }
 
-    pub fn convert(&mut self, in_frame: &[*const u8; 8], in_count: i32, mut out_frame: *mut u8, out_count: i32) -> Result<usize> {
+    /// # Safety
+    ///
+    /// The output format must be interleaved. `in_frame` must hold a pointer to `in_count` valid samples for every plane of
+    /// the input format, and `out_frame` must be valid for writing `out_count` samples in the output format.
+    pub unsafe fn convert(&mut self, in_frame: &[*const u8; 8], in_count: i32, mut out_frame: *mut u8, out_count: i32) -> Result<usize> {
         unsafe {
             let old_out_frame = out_frame;
             let res = ffi::swr_convert(self.0.as_mut(), &mut out_frame as *mut *mut _, out_count, in_frame.as_ptr(), in_count);

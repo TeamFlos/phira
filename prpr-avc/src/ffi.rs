@@ -163,7 +163,7 @@ pub struct AVBuffer {
 pub struct AVBufferRef {
     pub buffer: *mut AVBuffer,
     pub data: *mut u8,
-    pub size: ::std::os::raw::c_int,
+    pub size: usize,
 }
 
 #[repr(C)]
